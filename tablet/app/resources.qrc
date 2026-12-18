@@ -1,0 +1,5 @@
+<RCC>
+    <qresource>
+        <file>stub/Stub.qml</file>
+    </qresource>
+</RCC>

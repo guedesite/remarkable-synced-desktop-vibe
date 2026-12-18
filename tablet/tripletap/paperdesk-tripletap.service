@@ -1,0 +1,12 @@
+[Unit]
+Description=Paper Desk: triple-press power to start xovi
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/home/root/paperdesk-tripletap/watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

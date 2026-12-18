@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paper Desk</title>
+<link rel="stylesheet" href="/vendor/xterm.css">
+<style>
+  :root { --b: #111; --m: #666; --l: #e6e6e6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 16px/1.35 system-ui, sans-serif; color: var(--b); background: #fff; }
+  header { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 2px solid var(--b); }
+  header h1 { font-size: 18px; margin: 0 8px 0 0; }
+  header .st { margin-left: auto; font-size: 13px; color: var(--m); }
+  button, select, input { font: inherit; border: 2px solid var(--b); background: #fff; border-radius: 8px; padding: 6px 10px; }
+  button.p { background: var(--b); color: #fff; }
+  button:active { background: var(--l); }
+  nav button.on { background: var(--b); color: #fff; }
+  main { padding: 10px; }
+  .card { border: 2px solid var(--b); border-radius: 10px; padding: 10px; margin: 8px 0; cursor: pointer; }
+  .card .t { font-weight: 700; }
+  .card .s { color: var(--m); font-size: 13px; }
+  .card pre { margin: 6px 0 0; font: 12px/1.3 ui-monospace, Consolas, monospace; white-space: pre; overflow: hidden; color: #333; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+  #term { position: fixed; inset: 0; display: none; flex-direction: column; background: #fff; }
+  #term .bar { display: flex; gap: 6px; padding: 6px; border-bottom: 2px solid var(--b); align-items: center; }
+  #term .bar .n { font-weight: 700; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #xt { flex: 1; min-height: 0; padding: 4px; }
+  #keys { display: flex; gap: 6px; padding: 6px; overflow-x: auto; border-top: 2px solid var(--b); }
+  #keys button { flex: none; }
+  .hidden { display: none !important; }
+  img.thumb { width: 54px; height: 70px; object-fit: cover; border: 1px solid var(--b); float: left; margin-right: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Paper Desk</h1>
+  <nav class="row" style="margin:0">
+    <button data-p="sessions" class="on">Terminaux</button>
+    <button data-p="inbox">Reçus</button>
+  </nav>
+  <span class="st" id="st">connexion…</span>
+</header>
+
+<main id="p-sessions">
+  <div class="row">
+    <select id="proj" style="max-width:60vw"></select>
+    <select id="preset"></select>
+    <button class="p" id="new">Ouvrir</button>
+  </div>
+  <div id="list"></div>
+</main>
+
+<main id="p-inbox" class="hidden"><div id="inbox"></div></main>
+
+<section id="term">
+  <div class="bar">
+    <button id="back">‹</button>
+    <span class="n" id="tname"></span>
+    <button id="paste">Coller</button>
+    <button id="kill">Fermer</button>
+  </div>
+  <div id="xt"></div>
+  <div id="keys"></div>
+</section>
+
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/addon-fit.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+let ws, rid = 0, pending = {}, sessions = [], cur = null, term, fit;
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ago = (t) => { const s = (Date.now() - t) / 1000; return s < 60 ? "à l'instant" : s < 3600 ? Math.floor(s / 60) + ' min' : s < 86400 ? Math.floor(s / 3600) + ' h' : Math.floor(s / 86400) + ' j'; };
+
+function req(t, params = {}) {
+  return new Promise((res, rej) => {
+    if (!ws || ws.readyState !== 1) return rej(new Error('hors ligne'));
+    const id = 'w' + (++rid);
+    pending[id] = { res, rej };
+    ws.send(JSON.stringify({ t, rid: id, ...params }));
+  });
+}
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.onopen = async () => {
+    $('#st').textContent = 'en ligne';
+    const h = await req('hello', { client: 'web' });
+    $('#st').textContent = h.host;
+    sessions = h.sessions; renderSessions(); loadProjects(); loadInbox();
+    if (cur) attach(cur.id);
+  };
+  ws.onclose = () => { $('#st').textContent = 'hors ligne…'; setTimeout(connect, 2000); };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'res' && pending[m.rid]) { const p = pending[m.rid]; delete pending[m.rid]; m.error ? p.rej(new Error(m.error)) : p.res(m.data); return; }
+    if (m.t === 'sessions') { sessions = m.sessions; renderSessions(); }
+    else if (m.t === 'inbox') loadInbox();
+    else if (m.t === 'raw.init' && cur && m.id === cur.id) { term.reset(); term.write(m.d); }
+    else if (m.t === 'raw' && cur && m.id === cur.id) term.write(m.d);
+    else if (m.t === 'ping') ws.send(JSON.stringify({ t: 'pong' }));
+  };
+}
+
+function renderSessions() {
+  const order = { waiting: 0, done: 1, working: 2 };
+  const list = sessions.slice().sort((a, b) => (order[a.agentState] ?? 3) - (order[b.agentState] ?? 3) || b.lastOutput - a.lastOutput);
+  $('#list').innerHTML = list.length ? list.map((s) => `
+    <div class="card" data-id="${s.id}">
+      <div class="t">${esc(s.name)} ${s.agentState === 'waiting' ? '· <b>attend une réponse</b>' : s.agentState === 'done' ? '· terminé' : ''}</div>
+      <div class="s">${esc(s.cwd)} · ${s.status} · ${ago(s.lastOutput)}</div>
+      ${s.agentMessage ? `<div>${esc(s.agentMessage)}</div>` : ''}
+      <pre>${esc((s.preview || []).slice(-4).join('\n'))}</pre>
+    </div>`).join('') : '<p>Aucun terminal ouvert. Choisissez un dossier et « Ouvrir ».</p>';
+  document.querySelectorAll('#list .card').forEach((c) => (c.onclick = () => attach(c.dataset.id)));
+}
+
+async function loadProjects() {
+  const [projects, cfg] = await Promise.all([req('projects.list'), req('config.get')]);
+  $('#proj').innerHTML = projects.map((p) => `<option value="${esc(p.path)}">${esc(p.name)} — ${esc(p.path)}</option>`).join('');
+  $('#preset').innerHTML = '<option value="">PowerShell</option>' + cfg.presets.filter((p) => p.id !== 'shell').map((p) => `<option value="${p.id}">${esc(p.label || p.id)}</option>`).join('');
+}
+
+async function loadInbox() {
+  const items = await req('inbox.list');
+  $('#inbox').innerHTML = items.map((it) => {
+    const url = `/blob/inbox/${it.id}/file`;
+    const img = it.kind === 'image' ? `/blob/inbox/${it.id}/image?w=540` : it.kind === 'pdf' ? `/blob/inbox/${it.id}/page/0?w=540` : '';
+    return `<a class="card" style="display:block;color:inherit;text-decoration:none;overflow:hidden" href="${url}" target="_blank">
+      ${img ? `<img class="thumb" src="${img}">` : ''}
+      <div class="t">${esc(it.title)}</div>
+      <div class="s">${new Date(it.created).toLocaleString('fr-FR')} · ${it.kind}${it.session && it.session.name ? ' · ' + esc(it.session.name) : ''}</div>
+      ${it.note ? `<div>${esc(it.note)}</div>` : ''}</a>`;
+  }).join('') || '<p>Rien reçu.</p>';
+}
+
+function ensureTerm() {
+  if (term) return;
+  term = new Terminal({ fontSize: 14, fontFamily: 'Consolas, ui-monospace, monospace', theme: { background: '#ffffff', foreground: '#111111', cursor: '#111111', selectionBackground: '#bbbbbb' }, scrollback: 5000 });
+  fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open($('#xt'));
+  term.onData((d) => cur && req('session.input', { id: cur.id, data: d }).catch(() => {}));
+  term.onResize(({ cols, rows }) => cur && req('session.resize', { id: cur.id, cols, rows }).catch(() => {}));
+  window.addEventListener('resize', () => cur && fit.fit());
+  const keys = [['Échap', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Ctrl+C', '\x03'], ['Ctrl+D', '\x04'], ['Ctrl+R', '\x12'], ['⏎', '\r'], ['⇧⏎', '\x1b\r']];
+  $('#keys').innerHTML = keys.map((k, i) => `<button data-i="${i}">${k[0]}</button>`).join('');
+  document.querySelectorAll('#keys button').forEach((b) => (b.onclick = () => { req('session.input', { id: cur.id, data: keys[b.dataset.i][1] }); term.focus(); }));
+}
+
+async function attach(id) {
+  ensureTerm();
+  if (cur && cur.id !== id) req('session.detach', { id: cur.id }).catch(() => {});
+  cur = sessions.find((s) => s.id === id) || { id };
+  $('#tname').textContent = cur.name || '';
+  $('#term').style.display = 'flex';
+  fit.fit();
+  await req('session.resize', { id, cols: term.cols, rows: term.rows }).catch(() => {});
+  await req('session.attach', { id, mode: 'raw' });
+  term.focus();
+}
+
+$('#back').onclick = () => { if (cur) req('session.detach', { id: cur.id }).catch(() => {}); cur = null; $('#term').style.display = 'none'; };
+$('#kill').onclick = async () => { if (cur && confirm('Fermer ce terminal ?')) { await req('session.kill', { id: cur.id }); $('#back').onclick(); } };
+$('#paste').onclick = async () => { const t = await navigator.clipboard.readText().catch(() => prompt('Texte à coller')); if (t && cur) req('session.paste', { id: cur.id, text: t }); };
+$('#new').onclick = async () => {
+  const s = await req('session.create', { cwd: $('#proj').value, preset: $('#preset').value || undefined, cols: 100, rows: 30 });
+  sessions.push(s); attach(s.id);
+};
+document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => {
+  document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('on', x === b));
+  $('#p-sessions').classList.toggle('hidden', b.dataset.p !== 'sessions');
+  $('#p-inbox').classList.toggle('hidden', b.dataset.p !== 'inbox');
+}));
+connect();
+</script>
+</body>
+</html>

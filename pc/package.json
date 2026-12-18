@@ -1,0 +1,22 @@
+{
+  "name": "deskd",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PC side of Paper Desk: terminals, files and inbox for the reMarkable Paper Pro",
+  "main": "src/main.js",
+  "bin": {
+    "paper": "bin/paper.js"
+  },
+  "scripts": {
+    "start": "node src/main.js"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0",
+    "ws": "^8.23.3"
+  }
+}

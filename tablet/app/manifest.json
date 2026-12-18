@@ -1,0 +1,8 @@
+{
+    "id": "paperdesk",
+    "name": "Paper Desk",
+    "loadsBackend": true,
+    "entry": "/stub/Stub.qml",
+    "canHaveMultipleFrontends": false,
+    "supportsScaling": true
+}

@@ -1,0 +1,19 @@
+# Dependencies and caches
+node_modules/
+__pycache__/
+*.pyc
+.impeccable/
+
+# Built binaries (rebuilt by pc/install.ps1 and tools/install-tablet.sh)
+pc/bin/consolehelper.exe
+pc/bin/*.new.exe
+tablet/app/backend/entry
+tablet/app/backend/*.exe
+tablet/tripletap/watch
+
+# Cloned references and downloads used while building
+refs/
+
+# Never commit local settings or secrets
+.env
+*.local.json
