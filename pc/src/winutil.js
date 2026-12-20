@@ -173,8 +173,11 @@ ConvertTo-Json -InputObject @($res) -Compress`);
   return parseJsonArray(out);
 }
 
-// Capture one window with PrintWindow (works for most windows even when the
-// screens are off), or the whole desktop when hwnd is 0.
+// Capture one window with PrintWindow, or the whole desktop when hwnd is 0.
+// Both work with the monitors in standby and with only a virtual display
+// (tested with the Parsec virtual display alone, physical outputs off).
+// A minimised window has nothing to print (160x28 image): it is restored
+// without taking the focus, captured, then minimised again.
 export async function captureWindow(hwnd, dest) {
   await ps(`
 Add-Type -AssemblyName System.Drawing
@@ -185,6 +188,8 @@ public class PDWin {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint f);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
 }
 '@
 [void][PDWin]::SetProcessDPIAware()
@@ -192,19 +197,35 @@ $h = [IntPtr]${Number(hwnd) || 0}
 if ($h -eq [IntPtr]::Zero) {
   Add-Type -AssemblyName System.Windows.Forms
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  if ($b.Width -le 0 -or $b.Height -le 0) { throw "Aucun écran actif sur le PC : lancer l'écran virtuel (Activer.cmd du dossier ecran-virtuel) avant de partir" }
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
 } else {
-  $r = New-Object PDWin+RECT
-  [void][PDWin]::GetWindowRect($h, [ref]$r)
-  $w = $r.R - $r.L; $hh = $r.B - $r.T
-  if ($w -le 0 -or $hh -le 0) { throw 'window has no size (minimised?)' }
-  $bmp = New-Object System.Drawing.Bitmap $w, $hh
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $dc = $g.GetHdc()
-  [void][PDWin]::PrintWindow($h, $dc, 2)
-  $g.ReleaseHdc($dc)
+  $wasMin = [PDWin]::IsIconic($h)
+  if ($wasMin) { [void][PDWin]::ShowWindow($h, 4) }   # SW_SHOWNOACTIVATE
+  try {
+    # A window just restored (or busy) can print as one flat colour until it
+    # has repainted: retry for up to ~4 s while the image is uniform.
+    for ($try = 0; $try -lt 9; $try++) {
+      if ($try -gt 0 -or $wasMin) { Start-Sleep -Milliseconds 450 }
+      if ($bmp) { $g.Dispose(); $bmp.Dispose() }
+      $r = New-Object PDWin+RECT
+      [void][PDWin]::GetWindowRect($h, [ref]$r)
+      $w = $r.R - $r.L; $hh = $r.B - $r.T
+      if ($w -le 0 -or $hh -le 0) { throw 'fenêtre sans taille' }
+      $bmp = New-Object System.Drawing.Bitmap $w, $hh
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      $dc = $g.GetHdc()
+      [void][PDWin]::PrintWindow($h, $dc, 2)
+      $g.ReleaseHdc($dc)
+      $seen = @{}
+      for ($k = 1; $k -lt 40; $k++) { $seen[$bmp.GetPixel([int]($w * $k / 40), [int]($hh * (($k * 7) % 40) / 40)).ToArgb()] = 1 }
+      if ($seen.Count -gt 2) { break }
+    }
+  } finally {
+    if ($wasMin) { [void][PDWin]::ShowWindow($h, 7) }   # SW_SHOWMINNOACTIVE
+  }
 }
 $bmp.Save(${q(dest)}, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose()`, { timeout: 30000 });

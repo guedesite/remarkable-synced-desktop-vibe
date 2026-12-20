@@ -152,6 +152,27 @@ On y retrouve les terminaux (xterm.js) et les Reçus.
 
 ---
 
+## Partir en laissant le PC allumé
+
+Paper Desk n'affiche rien sur l'écran du PC. La plupart de ses fonctions ne dépendent donc d'aucun écran. Testé avec les moniteurs en veille, puis avec un écran virtuel seul (sorties physiques désactivées) :
+
+| Fonction | Moniteurs en veille (testé) | Écran virtuel seul (testé) | Aucun écran du tout (attendu, non testé) |
+|---|---|---|---|
+| Terminaux ouverts depuis la tablette | oui | oui | oui (aucun rendu) |
+| Lire et taper dans les terminaux du PC | oui | oui | oui (console, pas d'image) |
+| Presse-papiers, fichiers | oui | oui | oui |
+| Capture d'une page web, `paper shot <url>`, PDF | oui | oui | oui (Chrome sans fenêtre) |
+| Capture d'une fenêtre ou du bureau (« Capturer… ») | oui | oui | peut échouer |
+
+Seule la capture d'une fenêtre ou du bureau a besoin que Windows ait un écran, comme Parsec et AnyDesk. Si un moniteur coupé au bouton disparaît de Windows et qu'aucun autre écran n'existe, cette capture renvoie « Aucun écran actif sur le PC ». Pour l'éviter, garder un **écran virtuel** pendant l'absence, par exemple avec le pilote *Parsec Virtual Display Adapter*. Ce pilote ne garde son écran qu'aussi longtemps qu'un programme lui envoie un signal régulier.
+
+Avant de partir :
+
+1. **Alimentation** : jamais de veille ni d'hibernation sur secteur (`powercfg /change standby-timeout-ac 0` et `powercfg /change hibernate-timeout-ac 0`). Éteindre l'écran n'empêche rien.
+2. **Session ouverte** : Paper Desk démarre à l'ouverture de session. Après un redémarrage (mise à jour Windows, coupure de courant), il ne repart qu'une fois quelqu'un connecté. Suspendre les mises à jour pendant l'absence. Si une coupure de courant est possible, régler le BIOS sur « allumer au retour du courant ». L'ouverture de session automatique contourne ce problème, mais elle laisse le PC ouvert à quiconque y a accès physiquement.
+3. **Verrouillage** : ne pas verrouiller la session (Win+L). Les terminaux, les fichiers et les pages web devraient continuer de fonctionner (non testé), mais la capture du bureau échouerait.
+4. **Essai** : depuis la tablette en 4G (Wi-Fi coupé), ouvrir un terminal, demander une capture de fenêtre et `paper shot https://example.com`.
+
 ## Sécurité
 
 - Le service n'accepte que les adresses locales, USB (`10.11.99.0/24`) et Tailscale. Chaque requête doit en plus porter le jeton.
