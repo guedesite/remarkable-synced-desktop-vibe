@@ -6,7 +6,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import { PC_DIR, HOME, getConfig, getState, saveState, log } from './config.js';
+
+// The console host of Windows 10 crashes (and takes the terminal with it) when a
+// terminal with a long history is resized; node-pty ships a newer one.
+const BUILD = Number(os.release().split('.')[2]) || 22000;
+const OLD_CONSOLE = BUILD < 22000;
 
 const require = createRequire(import.meta.url);
 const pty = require('node-pty');
@@ -67,9 +73,18 @@ export class Session {
     this.rawClients = new Set();
     this.bell = 0;
 
-    this.term = new Terminal({ cols: this.cols, rows: this.rows, scrollback: 5000, allowProposedApi: true });
+    this.term = new Terminal({
+      cols: this.cols, rows: this.rows, scrollback: 5000, allowProposedApi: true,
+      // Resize the way the Windows console does: otherwise the two disagree on
+      // where the lines are, and the text ends up mixed after every zoom.
+      windowsPty: { backend: 'conpty', buildNumber: OLD_CONSOLE ? 26100 : BUILD },
+    });
     this.serializer = new SerializeAddon();
     this.term.loadAddon(this.serializer);
+    // Rows that fell off the top of the history: history rows keep the same
+    // number for ever, so the tablet can keep those it already has.
+    this.trimmed = 0;
+    try { this.term._core.buffers.normal.lines.onTrim((n) => { this.trimmed += n; }); } catch (e) { log('onTrim', e.message); }
     this.term.parser.registerOscHandler(7777, (data) => this.onOsc(data));
     this.term.parser.registerOscHandler(7, (data) => {
       const m = /^file:\/\/[^/]*\/(.*)$/.exec(data);
@@ -90,7 +105,7 @@ export class Session {
     env.COLORTERM = 'truecolor';
     env.DESKD_INIT_CMD = this.cmd ? b64(this.cmd) : '';
     this.pty = pty.spawn(file, args, {
-      name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: this.cwd, env, useConpty: true,
+      name: 'xterm-256color', cols: this.cols, rows: this.rows, cwd: this.cwd, env, useConpty: true, useConptyDll: OLD_CONSOLE,
     });
     this.pid = this.pty.pid;
     this.pty.onData((d) => this.onData(d));
@@ -234,11 +249,21 @@ export class Session {
 
   scrollback(before, count) {
     const b = this.term.buffer.active;
-    const end = Math.max(0, Math.min(before == null ? b.baseY : before, b.length));
+    const off = b.type === 'alternate' ? 0 : this.trimmed;
+    const end = Math.max(0, Math.min(before == null ? b.baseY : before - off, b.baseY));
     const start = Math.max(0, end - count);
     const lines = [];
     for (let y = start; y < end; y++) lines.push(this.rowRuns(y));
-    return { start, end, total: b.length, lines };
+    return { start: start + off, end: end + off, min: off, cols: this.cols, lines };
+  }
+
+  // Turn of the mouse wheel, for full-screen programs that scroll by themselves.
+  wheel(notches) {
+    const n = Math.min(30, Math.abs(notches | 0)), up = notches < 0;
+    const mouse = this.term.modes.mouseTrackingMode !== 'none';
+    const one = mouse ? `\x1b[<${up ? 64 : 65};${this.cols >> 1};${this.rows >> 1}M`
+      : (this.term.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + (up ? 'A' : 'B');
+    if (n) this.pty.write(one.repeat(n));
   }
 
   // ---------------------------------------------------------------- grid frames
@@ -282,8 +307,9 @@ export class Session {
     return runs;
   }
 
-  attachGrid(ws, cols, rows, interval) {
-    const st = { rows: [], timer: null, interval: Math.max(80, interval || getConfig().frameInterval), last: 0, cursor: '' };
+  attachGrid(ws, cols, rows, interval, ack) {
+    this.detach(ws);
+    const st = { rows: [], timer: null, interval: Math.max(80, interval || getConfig().frameInterval), last: 0, cursor: '', flow: new Flow(ack) };
     this.gridClients.set(ws, st);
     if (cols && rows) this.resize(cols, rows);
     this.flush(ws, st, true);
@@ -301,9 +327,14 @@ export class Session {
     send(ws, { t: 'raw.init', id: this.id, cols: this.cols, rows: this.rows, d: this.serializer.serialize({ scrollback: 1000 }) });
   }
 
+  ack(ws, n) {
+    const st = this.gridClients.get(ws);
+    if (st && st.flow.ack(n)) this.scheduleFrames();
+  }
+
   scheduleFrames() {
     for (const [ws, st] of this.gridClients) {
-      if (st.timer) continue;
+      if (st.timer || st.flow.full()) continue;
       const wait = Math.max(0, st.interval - (Date.now() - st.last));
       st.timer = setTimeout(() => { st.timer = null; this.flush(ws, st, false); }, wait);
     }
@@ -312,6 +343,7 @@ export class Session {
   flush(ws, st, full) {
     if (ws.readyState !== 1) { this.detach(ws); return; }
     // Do not pile up frames on a slow link: wait until the socket drains.
+    if (st.flow.full() && !full) return;   // ack() starts again with the newest state
     if (ws.bufferedAmount > 64 * 1024 && !full) {
       st.timer = setTimeout(() => { st.timer = null; this.flush(ws, st, false); }, st.interval);
       return;
@@ -334,10 +366,21 @@ export class Session {
     if (!full && !lines.length && curKey === st.cursor) return;
     st.cursor = curKey;
     send(ws, {
-      t: 'screen', id: this.id, cols: this.cols, rows: this.rows, full: !!full, cur, lines,
-      alt: b.type === 'alternate', exited: this.exited, sb: b.baseY,
+      t: 'screen', id: this.id, n: st.flow.next(), cols: this.cols, rows: this.rows, full: !!full, cur, lines,
+      alt: b.type === 'alternate', exited: this.exited, sb: b.baseY + (b.type === 'alternate' ? 0 : this.trimmed), sbMin: b.type === 'alternate' ? 0 : this.trimmed,
     });
   }
+}
+
+// Flow control for a tablet on a slow link: at most two screens on their way.
+// Without it, screens pile up in the network's buffers and the tablet shows
+// what happened several seconds ago. Skipped screens are never needed: the
+// next one sent always describes the newest state.
+export class Flow {
+  constructor(on) { this.on = !!on; this.sent = 0; this.acked = 0; this.wanted = false; }
+  full() { const f = this.on && this.sent - this.acked >= 2; if (f) this.wanted = true; return f; }
+  next() { return ++this.sent; }
+  ack(n) { this.acked = Math.max(this.acked, Math.min(n | 0, this.sent)); const w = this.wanted; this.wanted = false; return w; }
 }
 
 function send(ws, msg) {

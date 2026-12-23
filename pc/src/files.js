@@ -4,19 +4,24 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { EventEmitter } from 'node:events';
-import { recycle, ps } from './winutil.js';
+import { recycle } from './winutil.js';
 import { HOME, log } from './config.js';
 
 export const jobs = new EventEmitter();
 let jobSeq = 0;
 const activeJobs = new Map();
 
+// Asks Windows directly (a PowerShell for this took seconds). A network drive
+// that does not answer is left out, and not asked again while it hangs.
+const driveAsk = new Map();
 export async function drives() {
-  try {
-    const out = await ps(`Get-PSDrive -PSProvider FileSystem | ForEach-Object { [pscustomobject]@{ name = $_.Name; root = $_.Root; free = $_.Free; used = $_.Used; label = $_.Description } } | ConvertTo-Json -Compress`);
-    const v = JSON.parse(out.trim() || '[]');
-    return (Array.isArray(v) ? v : [v]).filter(d => d && d.root);
-  } catch { return [{ name: 'C', root: 'C:\\' }]; }
+  const one = (l) => {
+    if (!driveAsk.has(l)) driveAsk.set(l, fsp.statfs(l + ':\\').then(
+      (s) => ({ name: l, root: l + ':\\', free: s.bavail * s.bsize, used: (s.blocks - s.bfree) * s.bsize }), () => null).finally(() => driveAsk.delete(l)));
+    return Promise.race([driveAsk.get(l), new Promise((r) => setTimeout(r, 800, null))]);
+  };
+  const found = (await Promise.all([...'CDEFGHIJKLMNOPQRSTUVWXYZ'].map(one))).filter(Boolean);
+  return found.length ? found : [{ name: 'C', root: 'C:\\' }];
 }
 
 export function places() {

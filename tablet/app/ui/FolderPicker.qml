@@ -13,16 +13,33 @@ Sheet {
     property bool asProject: true
     property string action: "Choisir ce dossier"
     signal picked(string path)
+    property bool loading: false
+    property string error: ""
+    property string wanted: ""
+    // Opens on a real list at once (the home folder when nothing was asked).
     function openAt(p) {
         open()
-        filter.text = ""
-        app.request("fs.places", {}, function (e, d) { if (!e) fp.places = d })
-        go(p || "")
+        app.request("fs.places", { fast: true }, function (e, d) {
+            if (e) return
+            fp.places = d
+            if (!d.explorer.length && app.features.indexOf("places") >= 0)
+                app.request("fs.explorer", {}, function (e2, w) { if (!e2) fp.places = Object.assign({}, fp.places, { explorer: w }) })
+        })
+        path = ""; listing = null
+        go(p || "~")
     }
     function go(p) {
         filter.text = ""
-        if (!p) { path = ""; listing = null; return }
-        app.request("fs.list", { path: p }, function (e, d) { if (!e) { fp.path = d.path; fp.listing = d } else app.toast("Dossier inaccessible", String(e)) })
+        wanted = p
+        loading = true
+        error = ""
+        app.request("fs.list", { path: p }, function (e, d) {
+            if (fp.wanted !== p) return    // another folder was touched meanwhile
+            fp.loading = false
+            if (e) { fp.error = String(e); return }
+            fp.path = d.path
+            fp.listing = d
+        })
     }
     function dirs() {
         if (!listing) return []
@@ -68,10 +85,12 @@ Sheet {
 
         Rectangle { width: parent.width; height: 2; color: "black" }
 
-        Text {
-            visible: fp.path === ""
-            width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 27; color: "#444444"
-            text: "Commencez par un emplacement ci-dessus (Bureau, Documents…), puis descendez dans les dossiers. Quand vous êtes dans le bon dossier, touchez « " + fp.action + " »."
+        Loading {
+            width: parent.width
+            active: fp.loading
+            error: fp.error
+            label: "Lecture de " + (fp.wanted === "~" ? "votre dossier" : U.base(fp.wanted) || fp.wanted) + "…"
+            onRetry: fp.go(fp.wanted)
         }
 
         // Current folder + actions
@@ -89,11 +108,11 @@ Sheet {
         }
         Field { id: filter; visible: fp.path !== "" && !!fp.listing && fp.listing.entries.length > 12; width: parent.width; placeholder: "Filtrer les sous-dossiers…" }
         Text {
-            visible: fp.path !== "" && !!fp.listing && fp.dirs().length === 0
+            visible: !fp.loading && fp.path !== "" && !!fp.listing && fp.dirs().length === 0
             text: "Aucun sous-dossier."; font.pixelSize: 26; color: "#555555"
         }
         Grid {
-            visible: fp.path !== ""
+            visible: fp.path !== "" && !fp.loading
             width: parent.width
             columns: 2
             spacing: 10

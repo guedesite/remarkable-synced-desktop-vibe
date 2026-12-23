@@ -8,15 +8,19 @@ Rectangle {
     property string text: ""
     property int lineCount: 0
     signal closed
+    property bool loading: false
+    property string error: ""
     anchors.fill: parent
     visible: false
     z: 90
     color: "white"
     function openIt() {
         visible = true
-        text = "Chargement…"
+        text = ""; error = ""; loading = true
         app.request("session.text", { id: sessionId, scope: "last", count: 3000 }, function (err, t) {
-            cv.text = err ? "Erreur : " + err : t
+            cv.loading = false
+            if (err) { cv.error = err; return }
+            cv.text = t
             cv.lineCount = cv.text.split("\n").length
             Qt.callLater(function () { flick.contentY = Math.max(0, flick.contentHeight - flick.height) })
         })
@@ -83,5 +87,6 @@ Rectangle {
         Btn { text: "Fin"; onClicked: flick.contentY = Math.max(0, flick.contentHeight - flick.height) }
     }
 
+    Loading { anchors.centerIn: parent; width: 800; active: cv.loading; error: cv.error; label: "Lecture du texte du terminal…"; onRetry: cv.openIt() }
     Pager { id: pager; flick: flick; controls: false }
 }

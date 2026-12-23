@@ -11,18 +11,26 @@ Sheet {
     property var launch: null
     property string shell: "powershell"
     property bool useVenv: true
+    property bool loading: false
+    property string error: ""
+    property string launchError: ""
     function openIt(path) {
         cwd = path || ""
         launch = null
         filter.text = ""
         open()
-        app.request("projects.list", {}, function (e, d) { if (!e) ns.projects = d })
+        loadProjects()
         if (cwd) loadLaunch()
+    }
+    function loadProjects() {
+        loading = true; error = ""
+        app.request("projects.list", {}, function (e, d) { ns.loading = false; if (e) ns.error = e; else ns.projects = d })
     }
     function pickDir(p) { cwd = p; loadLaunch() }
     function loadLaunch() {
-        launch = null
-        app.request("launchers", { cwd: cwd }, function (e, d) { if (!e) ns.launch = d })
+        launch = null; launchError = ""
+        var c = cwd
+        app.request("launchers", { cwd: c }, function (e, d) { if (c !== ns.cwd) return; if (e) ns.launchError = e; else ns.launch = d })
     }
     function start(o) {
         o.cwd = cwd
@@ -58,6 +66,7 @@ Sheet {
                 Btn { id: browseBtn; text: "Parcourir les dossiers du PC…"; primary: true; onClicked: { var me = ns; ns.close(); app.pickFolder("", "Ouvrir le terminal ici", function (p) { me.openIt(p) }) } }
                 Field { id: filter; width: parent.width - browseBtn.width - 12; placeholder: "ou filtrer les projets connus…" }
             }
+            Loading { width: parent.width; active: ns.loading && !ns.projects.length; error: ns.projects.length ? "" : ns.error; label: "Recherche des projets du PC…"; onRetry: ns.loadProjects() }
             Repeater {
                 model: ns.filtered()
                 delegate: Rectangle {
@@ -88,6 +97,7 @@ Sheet {
                 Btn { small: true; visible: !!(ns.launch && ns.launch.venv); text: "Python " + (ns.launch ? ns.launch.venv : "") + (ns.useVenv ? " ✓" : ""); checked: ns.useVenv; onClicked: ns.useVenv = !ns.useVenv }
             }
             Text { text: "Démarrer"; font.pixelSize: 30; font.bold: true }
+            Loading { width: parent.width; active: !ns.launch && ns.launchError === ""; error: ns.launchError; label: "Lecture de ce qui peut être lancé ici…"; onRetry: ns.loadLaunch() }
             Flow {
                 width: parent.width; spacing: 12
                 Repeater {

@@ -41,6 +41,7 @@ Item {
             spacing: 20
 
             // ------------------------------------------------------ load
+            Loading { width: parent.width; active: page.loading && !page.info; label: "Lecture de l'état du PC…" }
             Grid {
                 visible: !!page.info
                 columns: app.landscape ? 4 : 2
@@ -103,13 +104,13 @@ Item {
             Text {
                 width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 25
                 text: "Batterie : " + (app.tabletStatus.battery && app.tabletStatus.battery.capacity ? app.tabletStatus.battery.capacity + " % (" + app.tabletStatus.battery.status + ")" : "?")
-                      + "\nChemin vers le PC : " + (app.route || "—") + (app.lastError && !app.online ? "\nDernière erreur : " + app.lastError : "")
+                      + "\nChemin vers le PC : " + (app.route || "—") + (app.linkError && !app.online ? "\nDernière erreur : " + app.linkError : "")
                       + "\nCache hors ligne : " + U.size(app.tabletStatus.cacheBytes || 0)
                       + "\nPaper Desk " + app.version
             }
             Flow {
                 width: parent.width; spacing: 12
-                Btn { text: "Tester la connexion"; onClicked: { app.probe(); app.toast("Test en cours…", "") } }
+                Btn { text: "Tester la connexion"; onClicked: { app.reconnectNow(); app.toast(app.online ? "Connecté" + (app.latency >= 0 ? " : " + app.latency + " ms" : "") : app.linkText(), "") } }
                 Btn { text: "Mettre à jour l'app"; onClicked: app.http("POST", "/update", {}, function (e, d) {
                     if (e) app.toast("Échec : " + e, "")
                     else if (d.changed.length) app.toast(d.changed.length + " fichier(s) mis à jour. Touchez pour recharger.", "reload")

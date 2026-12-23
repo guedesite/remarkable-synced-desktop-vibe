@@ -7,18 +7,19 @@ Sheet {
     title: "Coller"
     wide: true
     property var board: null   // not "clip": every Item already has one
+    property string error: ""
     signal pasteText(string text)
     function openIt() {
-        board = null
+        board = null; error = ""
         open()
-        app.request("clip.get", {}, function (err, d) { if (!err) ps.board = d; else ps.board = { pc: { text: "", files: [] }, history: [] } })
+        app.request("clip.get", {}, function (err, d) { if (err) ps.error = err; else ps.board = d })
     }
     function pick(t) { pasteText(t); close() }
     function filesText(files) { return files.map(function (f) { return f.indexOf(" ") >= 0 ? '"' + f + '"' : f }).join(" ") }
     Column {
         width: parent.width
         spacing: 16
-        Text { visible: !ps.board; text: "Lecture du presse-papiers du PC…"; font.pixelSize: 28 }
+        Loading { width: parent.width; active: !ps.board && ps.error === ""; error: ps.error; label: "Lecture du presse-papiers du PC…"; onRetry: ps.openIt() }
         Text { visible: !!ps.board; text: "Presse-papiers du PC"; font.pixelSize: 30; font.bold: true }
         ClipEntry {
             visible: !!(ps.board && (ps.board.pc.text || ps.board.pc.files.length))

@@ -3,10 +3,10 @@
 // Started by AppLoad with argv[1] = the AppLoad unix socket. It gives the QML
 // frontend two local services, because QML cannot use the Tailscale SOCKS5 proxy:
 //
-//   127.0.0.1:7780  raw TCP relay to the PC daemon (the QML WebSocket goes through it)
-//   127.0.0.1:7781  HTTP: blob cache (works offline), status, maintenance
+//	127.0.0.1:7780  WebSocket to the PC daemon (see link.go)
+//	127.0.0.1:7781  HTTP: blob cache (works offline), status, maintenance
 //
-// Outgoing connections try each configured route in order: direct addresses
+// Outgoing connections try the configured routes together: direct addresses
 // (USB, LAN) and the Tailscale address through tailscaled's SOCKS5 proxy.
 package main
 
@@ -15,7 +15,6 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -75,103 +74,69 @@ func loadConfig() Config {
 	return cfg
 }
 
-// dialPC tries every route, the last one that worked first.
-func dialPC(ctx context.Context) (net.Conn, Route, error) {
-	c := loadConfig()
-	routes := append([]Route(nil), c.Routes...)
+// orderedRoutes lists the routes to try, the last one that worked first.
+func orderedRoutes() []Route {
+	routes := append([]Route(nil), loadConfig().Routes...)
 	cfgMu.Lock()
-	pref := lastRoute
-	cfgMu.Unlock()
+	defer cfgMu.Unlock()
 	for i, r := range routes {
-		if r.Name == pref && i > 0 {
+		if r.Name == lastRoute && i > 0 {
 			routes[0], routes[i] = routes[i], routes[0]
 		}
 	}
-	var errs []string
-	for _, r := range routes {
-		conn, err := dialRoute(ctx, r)
-		if err == nil {
-			cfgMu.Lock()
-			lastRoute, lastOK, lastErr = r.Name, time.Now(), ""
-			cfgMu.Unlock()
-			if tc, ok := conn.(*net.TCPConn); ok {
-				tc.SetKeepAlive(true)
-				tc.SetKeepAlivePeriod(20 * time.Second)
-			}
-			return conn, r, nil
-		}
-		errs = append(errs, r.Name+": "+err.Error())
-	}
-	e := strings.Join(errs, "; ")
-	if len(routes) == 0 {
-		e = "no route configured"
-	}
+	return routes
+}
+
+func setRoute(name string, err error) {
 	cfgMu.Lock()
-	lastErr = e
-	cfgMu.Unlock()
-	return nil, Route{}, errors.New(e)
+	defer cfgMu.Unlock()
+	if err != nil {
+		lastErr = err.Error()
+		return
+	}
+	lastRoute, lastOK, lastErr = name, time.Now(), ""
+}
+
+// dialPC opens a TCP connection to the PC by the quickest route.
+func dialPC(ctx context.Context) (net.Conn, Route, error) {
+	return race(ctx, dialRoute, func(c net.Conn) { c.Close() })
+}
+
+// cableIn tells whether an interface that is up has an address next to ip.
+// Without it, a packet for the USB address would leave by the Wi-Fi.
+func cableIn(ip net.IP) bool {
+	ifs, _ := net.Interfaces()
+	for _, i := range ifs {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagRunning == 0 {
+			continue
+		}
+		addrs, _ := i.Addrs()
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.Contains(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func dialRoute(ctx context.Context, r Route) (net.Conn, error) {
-	timeout := 6 * time.Second
 	if r.Socks == "" {
-		d := net.Dialer{Timeout: 2500 * time.Millisecond}
+		if h, _, err := net.SplitHostPort(r.Addr); err == nil {
+			if ip := net.ParseIP(h); ip != nil && strings.HasPrefix(h, "10.11.99.") && !cableIn(ip) {
+				return nil, errNoCable
+			}
+		}
+		d := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 20 * time.Second}
 		return d.DialContext(ctx, "tcp", r.Addr)
 	}
-	d, err := proxy.SOCKS5("tcp", r.Socks, nil, &net.Dialer{Timeout: timeout})
+	d, err := proxy.SOCKS5("tcp", r.Socks, nil, &net.Dialer{Timeout: 5 * time.Second})
 	if err != nil {
 		return nil, err
 	}
-	type res struct {
-		c   net.Conn
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		c, err := d.Dial("tcp", r.Addr)
-		ch <- res{c, err}
-	}()
-	select {
-	case x := <-ch:
-		return x.c, x.err
-	case <-time.After(timeout + 4*time.Second):
-		return nil, errors.New("timeout")
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-// ---------------------------------------------------------------- relay
-
-func relayLoop() {
-	ln, err := net.Listen("tcp", relayAddr)
-	if err != nil {
-		log.Printf("relay listen: %v", err)
-		return
-	}
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			continue
-		}
-		go relay(c)
-	}
-}
-
-func relay(local net.Conn) {
-	defer local.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	remote, _, err := dialPC(ctx)
-	cancel()
-	if err != nil {
-		log.Printf("relay: %v", err)
-		return
-	}
-	defer remote.Close()
-	done := make(chan struct{}, 2)
-	go func() { io.Copy(remote, local); done <- struct{}{} }()
-	go func() { io.Copy(local, remote); done <- struct{}{} }()
-	<-done
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	return d.(proxy.ContextDialer).DialContext(ctx, "tcp", r.Addr)
 }
 
 // ---------------------------------------------------------------- http
@@ -182,12 +147,45 @@ var pcClient = &http.Client{
 			c, _, err := dialPC(ctx)
 			return c, err
 		},
-		MaxIdleConns:        4,
-		IdleConnTimeout:     60 * time.Second,
-		DisableCompression:  false,
-		TLSHandshakeTimeout: 10 * time.Second,
+		MaxIdleConns:    4,
+		IdleConnTimeout: 60 * time.Second,
+		// The PC may need a while to render a page. No limit on the whole
+		// download: on 4G a big file is slow, not broken (see stallReader).
+		ResponseHeaderTimeout: 90 * time.Second,
 	},
-	Timeout: 120 * time.Second,
+}
+
+// stallReader gives up when nothing arrives for a while, and reports progress.
+type stallReader struct {
+	r     io.ReadCloser
+	timer *time.Timer
+	path  string
+	got   int64
+	total int64
+	shown time.Time
+}
+
+const stallLimit = 45 * time.Second
+
+func newStallReader(resp *http.Response, path string) *stallReader {
+	s := &stallReader{r: resp.Body, path: path, total: resp.ContentLength, shown: time.Now()}
+	s.timer = time.AfterFunc(stallLimit, func() { resp.Body.Close() })
+	return s
+}
+
+func (s *stallReader) Read(b []byte) (int, error) {
+	n, err := s.r.Read(b)
+	s.timer.Reset(stallLimit)
+	s.got += int64(n)
+	if time.Since(s.shown) > 700*time.Millisecond {
+		s.shown = time.Now()
+		s.report("")
+	}
+	return n, err
+}
+
+func (s *stallReader) report(state string) {
+	broadcast(map[string]any{"t": "download", "path": s.path, "got": s.got, "total": s.total, "state": state})
 }
 
 func pcGet(path string) (*http.Response, error) {
@@ -235,12 +233,16 @@ func fetchBlob(pcPath string, refresh bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
+	sr := newStallReader(resp, pcPath)
+	_, err = io.Copy(f, sr)
+	sr.timer.Stop()
+	f.Close()
+	if err != nil {
 		os.Remove(tmp)
+		sr.report("error")
 		return "", err
 	}
-	f.Close()
+	sr.report("done")
 	if err := os.Rename(tmp, p); err != nil {
 		return "", err
 	}
@@ -304,7 +306,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	s := map[string]any{"route": lastRoute, "lastOK": lastOK.Unix(), "error": lastErr}
 	cfgMu.Unlock()
 	if r.URL.Query().Get("probe") == "1" {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		t0 := time.Now()
 		c, route, err := dialPC(ctx)
 		cancel()
@@ -538,6 +540,7 @@ func apploadLoop(sockPath string) {
 		n, err := syscall.Read(fd, buf[:8])
 		if err != nil || n < 8 {
 			log.Printf("appload socket closed")
+			tabletWifi.stop()
 			os.Exit(0)
 		}
 		typ := int32(uint32(buf[0]) | uint32(buf[1])<<8 | uint32(buf[2])<<16 | uint32(buf[3])<<24)
@@ -547,6 +550,7 @@ func apploadLoop(sockPath string) {
 			syscall.Read(fd, body)
 		}
 		if typ == -1 { // MESSAGE_SYSTEM_TERMINATE
+			tabletWifi.stop()
 			os.Exit(0)
 		}
 	}
@@ -568,6 +572,7 @@ func main() {
 	log.Printf("start %v", os.Args)
 	loadConfig()
 	go relayLoop()
+	go wifiLoop()
 	go httpLoop()
 	if len(os.Args) > 1 {
 		go apploadLoop(os.Args[1])

@@ -42,7 +42,7 @@ Sheet {
     Column {
         width: parent.width
         spacing: 18
-        Text { visible: !gs.g && !gs.err; text: "Lecture du dépôt…"; font.pixelSize: 28 }
+        Loading { width: parent.width; active: !gs.g && !gs.err; label: "Lecture du dépôt…" }
         Text { visible: gs.err !== ""; text: gs.err; font.pixelSize: 28 }
         Text { visible: !!(gs.g && !gs.g.repo); text: "Ce dossier n'est pas un dépôt git."; font.pixelSize: 28 }
 

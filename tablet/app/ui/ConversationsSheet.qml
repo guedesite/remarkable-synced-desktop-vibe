@@ -7,15 +7,16 @@ Sheet {
     title: "Reprendre une conversation"
     wide: true
     property var convs: null
+    property string error: ""
     function openIt() {
-        convs = null
+        convs = null; error = ""
         open()
-        app.request("conversations", { limit: 40 }, function (e, d) { cs.convs = e ? { claude: [], codex: [] } : d })
+        app.request("conversations", { limit: 40 }, function (e, d) { if (e) cs.error = e; else cs.convs = d })
     }
     Column {
         width: parent.width
         spacing: 14
-        Text { visible: !cs.convs; text: "Lecture de l'historique…"; font.pixelSize: 28 }
+        Loading { width: parent.width; active: !cs.convs && cs.error === ""; error: cs.error; label: "Lecture des conversations…"; onRetry: cs.openIt() }
         Text { visible: !!cs.convs; text: "Claude Code"; font.pixelSize: 30; font.bold: true }
         Repeater {
             model: cs.convs ? cs.convs.claude : []

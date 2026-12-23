@@ -12,6 +12,7 @@ import * as PT from './pcterms.js';
 import * as F from './files.js';
 import * as I from './inbox.js';
 import * as P from './projects.js';
+import * as G from './git.js';
 import * as W from './winutil.js';
 import * as R from './render.js';
 import { sysInfo, powerAction, keepAwake } from './sysinfo.js';
@@ -272,7 +273,7 @@ const handlers = {
   async hello(ws, m) {
     ws.hello = true; ws.kind = m.client || 'web'; ws.clientVersion = m.ver || '';
     log('client hello', ws.kind, ws.remote, m.ver || '');
-    return { host: (await import('node:os')).hostname(), sessions: allSessions(), inboxUnread: I.list().filter(x => !x.read).length, ver: 1 };
+    return { features: ['ack', 'scroll', 'git', 'places'], host: (await import('node:os')).hostname(), sessions: allSessions(), inboxUnread: I.list().filter(x => !x.read).length, ver: 1 };
   },
   'client.log': async (ws, m) => { log('client', ws.kind, m.level || 'info', m.text); return true; },
   'sessions.list': async () => allSessions(),
@@ -296,9 +297,11 @@ const handlers = {
   },
   'session.attach': async (ws, m) => {
     const s = anySession(m.id); if (!s) throw new Error('session terminée');
-    if (m.mode === 'raw') s.attachRaw(ws); else s.attachGrid(ws, m.cols, m.rows, m.interval);
+    if (m.mode === 'raw') s.attachRaw(ws); else s.attachGrid(ws, m.cols, m.rows, m.interval, m.ack);
     return s.info();
   },
+  'session.ack': async (ws, m) => { const s = anySession(m.id); if (s) s.ack(ws, m.n); return true; },
+  'session.wheel': async (ws, m) => { const s = anySession(m.id); if (s) await s.wheel(m.n); return true; },
   'session.detach': async (ws, m) => { const s = anySession(m.id); if (s) s.detach(ws); return true; },
   'session.input': async (ws, m) => { const s = anySession(m.id); if (!s) throw new Error('session terminée'); s.write(m.data); return true; },
   // Named keys are encoded here, where the terminal modes are known.
@@ -327,12 +330,14 @@ const handlers = {
   'session.interrupt': async (ws, m) => { const s = anySession(m.id); if (s) s.write('\x03'); return true; },
   'session.rename': async (ws, m) => { const s = anySession(m.id); if (s) { s.userTitle = m.title || ''; s.changed(); } return true; },
   'session.text': async (ws, m) => { const s = anySession(m.id); if (!s) throw new Error('session terminée'); return s.text(m.scope, m.count); },
-  'session.scrollback': async (ws, m) => { const s = S.getSession(m.id); if (!s) throw new Error('session terminée'); return s.scrollback(m.before, m.count || 100); },
+  'session.scrollback': async (ws, m) => { const s = anySession(m.id); if (!s) throw new Error('session terminée'); return s.scrollback(m.before, m.count || 100); },
   'session.history': async (ws, m) => { const s = anySession(m.id); return s ? s.commands.slice(-50).reverse() : []; },
   'sessions.closed': async () => getState().closed || [],
 
   'fs.list': async (ws, m) => F.list(!m.path || m.path === '~' ? HOME : m.path, { hidden: !!m.hidden }),
-  'fs.places': async () => ({ places: F.places(), drives: await F.drives(), explorer: await W.explorerWindows().catch(() => []) }),
+  // Explorer windows need a PowerShell (seconds): new tablets ask for them apart.
+  'fs.places': async (ws, m) => ({ places: F.places(), drives: await F.drives(), explorer: m.fast ? [] : await W.explorerWindows().catch(() => []) }),
+  'fs.explorer': async () => W.explorerWindows(),
   'fs.read': async (ws, m) => F.readText(m.path, m.max),
   'fs.write': async (ws, m) => F.writeText(m.path, m.text, m.mtime),
   'fs.mkdir': async (ws, m) => F.mkdir(m.dir, m.name),
@@ -411,6 +416,13 @@ const handlers = {
   },
   'launchers': async (ws, m) => P.launchers(m.cwd),
   'conversations': async (ws, m) => ({ claude: await P.claudeConversations({ cwd: m.cwd, limit: m.limit || 25 }), codex: await P.codexConversations({ cwd: m.cwd, limit: 10 }) }),
+  'git.status': async (ws, m) => G.status(m.cwd),
+  'git.file': async (ws, m) => G.fileDiff(m.cwd, m),
+  'git.history': async (ws, m) => G.history(m.cwd, m),
+  'git.commit': async (ws, m) => G.commitInfo(m.cwd, m.h),
+  'git.branches': async (ws, m) => G.branches(m.cwd),
+  'git.act': async (ws, m) => G.act(m.cwd, m),
+  // older tablets
   'git.info': async (ws, m) => P.gitInfo(m.cwd),
   'git.diff': async (ws, m) => P.gitDiff(m.cwd, m.file),
   'git.run': async (ws, m) => {
@@ -464,6 +476,7 @@ S.events.on('changed', pushSessions);
 S.events.on('removed', pushSessions);
 PT.events.on('changed', pushSessions);
 I.inboxEvents.on('changed', (it) => broadcast({ t: 'inbox', item: it, unread: I.list().filter(x => !x.read).length }));
+G.gitEvents.on('progress', (p) => broadcast({ t: 'git', ...p }));
 F.jobs.on('job', (job) => broadcast({ t: 'job', job }));
 
 // ------------------------------------------------------------ start

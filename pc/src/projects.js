@@ -143,7 +143,7 @@ export async function projects() {
     if (!fs.existsSync(p)) return;
     const k = p.toLowerCase();
     if (k === HOME.toLowerCase() || /\\appdata\\/i.test(k)) return;
-    const cur = map.get(k) || { path: p, name: path.basename(p), last: 0, sources: [] };
+    const cur = map.get(k) || { path: p, name: path.basename(p) || p, last: 0, sources: [] };
     cur.last = Math.max(cur.last, t);
     if (!cur.sources.includes(src)) cur.sources.push(src);
     map.set(k, cur);

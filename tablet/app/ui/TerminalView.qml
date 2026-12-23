@@ -15,70 +15,264 @@ Rectangle {
     property bool exited: false
     property bool composeMode: false
 
-    // Terminals opened on the PC keep their own width: shrink the text to fit it.
     readonly property bool isPc: info.kind === "pc"
     // PC consoles send real colours already adapted: never invert them
     readonly property string colorMode: isPc && app.settings.colorMode === "paper" ? "raw" : app.settings.colorMode
-    readonly property int fontPx: isPc ? Math.max(12, Math.min(app.settings.fontSize, Math.floor(grid.width / Math.max(20, cols) / 0.602))) : app.settings.fontSize
+
+    // ------------------------------------------------------------ size
+    // Terminals opened from the tablet take the size of the screen. Those
+    // opened on the PC keep their own width: the text shrinks a little to fit
+    // it, but never below what can be read. Past that, long lines are folded.
+    readonly property int readable: 20
+    readonly property int fitPx: Math.floor(grid.width / Math.max(20, cols) / 0.602)
+    readonly property bool folded: isPc && fitPx < Math.min(readable, app.settings.fontSize)
+    readonly property int fontPx: isPc && !folded ? Math.min(app.settings.fontSize, fitPx) : app.settings.fontSize
     FontMetrics { id: fm; font.family: app.mono; font.pixelSize: tv.fontPx }
     readonly property real cw: fm.font.pixelSize > 0 ? fm.advanceWidth("M") : 1   // reading fm.font makes it follow size changes
     readonly property real ch: Math.ceil(fm.height * 1.06)
-    readonly property real yShift: Math.min(0, grid.height - rows * ch)
+    readonly property int viewCols: Math.max(20, Math.floor(grid.width / cw))
+    readonly property int viewRows: Math.max(5, Math.floor(grid.height / ch))
+    // False while the page is being laid out or the font loaded: a terminal
+    // resized with those numbers would come out far too big or too small.
+    function sizeKnown() { return grid.width > 300 && grid.height > 200 && cw > fontPx * 0.5 && cw < fontPx * 0.7 }
 
-    function geometry() {
-        return { cols: Math.max(20, Math.floor((grid.width) / cw)), rows: Math.max(5, Math.floor((grid.height) / ch)) }
+    property bool adapting: false      // new size asked, not seen yet
+    property int fitTries: 0
+    function geometryMoved() { fitTries = 0; resizeTimer.restart() }
+    onViewColsChanged: geometryMoved()
+    onViewRowsChanged: geometryMoved()
+    onFoldedChanged: rebuild()
+    onColorModeChanged: rebuild()
+    Timer {
+        id: resizeTimer
+        interval: 250      // several presses on A+ make one resize
+        onTriggered: tv.fit()
+    }
+    Timer { id: fitCheck; interval: 3000; onTriggered: tv.fit() }
+    function fit() {
+        if (!visible || !attachedId || isPc || !sizeKnown()) { adapting = false; if (visible && isPc && folded) rebuild(); return }
+        if (cols === viewCols && rows === viewRows) { adapting = false; return }
+        if (++fitTries > 4) { adapting = false; return }    // another device imposes its size
+        adapting = true
+        app.send("session.resize", { id: sessionId, cols: viewCols, rows: viewRows })
+        fitCheck.restart()
     }
 
+    // ------------------------------------------------------------ attach
+    property bool opened: false        // a first screen has been received
     onVisibleChanged: if (visible) { attach(); forceActiveFocus() } else detach()
-    onSessionIdChanged: if (visible) attach()
-    onCwChanged: resizeTimer.restart()
-    onChChanged: resizeTimer.restart()
-    onWidthChanged: resizeTimer.restart()
-    onHeightChanged: resizeTimer.restart()
+    onSessionIdChanged: { forget(); if (visible) attach() }
 
     Connections {
         target: app
         function onConnectedChanged() { if (tv.visible && tv.sessionId) { tv.attachedId = ""; tv.attach() } }
         function onScreenMessage(m) { if (m.id === tv.sessionId) tv.applyScreen(m) }
     }
+    Timer { id: attachLater; interval: 60; onTriggered: tv.attach() }
 
     function attach() {
-        if (!sessionId || !app.online) return
+        if (!sessionId || !app.online || !visible) return
+        if (!sizeKnown()) { attachLater.restart(); return }
         if (attachedId && attachedId !== sessionId) app.send("session.detach", { id: attachedId })
-        var g = geometry()
         attachedId = sessionId
-        app.request("session.attach", { id: sessionId, cols: g.cols, rows: g.rows, interval: app.settings.interval }, function (err) {
-            if (err) { app.toast("Terminal indisponible : " + err, ""); app.openSession = "" }
+        fitTries = 0
+        app.request("session.attach", { id: sessionId, cols: viewCols, rows: viewRows, interval: app.settings.interval, ack: true }, function (err) {
+            if (!err || !app.online) return    // a lost link attaches again by itself
+            app.toast("Terminal indisponible : " + err, ""); app.openSession = ""
         })
     }
     function detach() {
         if (attachedId && app.online) app.send("session.detach", { id: attachedId })
         attachedId = ""
     }
+    function forget() {
+        opened = false; exited = false; follow = true; adapting = false
+        screen = []; live = []; dropHistory(); base = 0; liveAt = 0; sb = -1; altScreen = false
+        rebuild()
+    }
 
-    Timer {
-        id: resizeTimer
-        interval: 400
-        onTriggered: {
-            if (!tv.visible || !tv.sessionId || tv.isPc) return
-            var g = tv.geometry()
-            if (g.cols !== tv.cols || g.rows !== tv.rows) app.send("session.resize", { id: tv.sessionId, cols: g.cols, rows: g.rows })
+    // ------------------------------------------------------------ content
+    // The list shows every row of the history, then the live screen. History
+    // rows have a number that never changes. All have their place from the
+    // start and are filled in when received: nothing is ever inserted above
+    // what is being read, so the view cannot jump.
+    property var screen: []            // rows of the live screen
+    property var hist: ({})            // number -> entry
+    property int histCount: 0          // entries in hist
+    property double base: 0            // number of the first row of the list
+    property double sb: -1             // number of the first live row; -1: not known (terminals of the PC)
+    property bool altScreen: false     // a full-screen program scrolls by itself
+    property bool histAsked: false
+    property bool histLoading: false
+    property bool follow: true         // stay on the newest rows
+    readonly property bool wheelOnly: altScreen || (isPc && histAsked && histCount === 0)
+    property var live: []              // entries of the live part: { r: runs, s: styled runs (made when first drawn) }
+    property int liveAt: 0             // where the live part starts in the list
+    property var foldAt: []            // for each live row, its place in the live part
+    ListModel { id: ticks }
+
+    function entry(runs) { return { r: runs, s: null } }
+    function entryAt(i) { return i < liveAt ? hist[base + i] : live[i - liveAt] }
+    function rowTextAt(i) { var e = entryAt(i); return e ? U.rowText(e.r) : "" }
+    function layLive() {
+        var out = [], at = [], last = screen.length
+        if (folded) while (last > 1 && !(screen[last - 1] || []).length && last - 1 > cursor[1]) last--   // blank bottom
+        for (var i = 0; i < last; i++) {
+            at.push(out.length)
+            var x = screen[i] || []
+            if (folded) U.foldRow(x, viewCols).forEach(function (y) { out.push(entry(y)) }); else out.push(entry(x))
         }
+        foldAt = at
+        live = out
+    }
+    function resizeTicks() {
+        var d = liveAt + live.length - ticks.count
+        if (d > 0) { var a = []; for (var i = 0; i < d; i++) a.push({ k: 0 }); ticks.append(a) }
+        else if (d < 0) ticks.remove(ticks.count + d, -d)
+    }
+    function dropHistory() { hist = ({}); histCount = 0; histAsked = false; pcRows = []; follow = true }
+    function rebuild() {
+        if (isPc) layPc(); else for (var k in hist) hist[k].s = null
+        layLive()
+        resizeTicks()
+        redraw()
+    }
+    // Only the rows near the screen exist as items: refresh those (all, or
+    // just the listed ones). While the finger moves the list, live changes wait.
+    property bool stale: false
+    function redraw(only, now) {
+        if (list.moving && !now) { stale = true; return }
+        if (!list.moving) stale = false
+        var kids = list.contentItem.children
+        for (var i = 0; i < kids.length; i++) {
+            var k = kids[i]
+            if (k.isTermRow && k.at >= 0 && (!only || only[k.at])) k.refresh()
+        }
+        if (follow && !list.moving) toEnd()
+    }
+    function styled(i) {
+        var e = entryAt(i)
+        if (!e) return []
+        if (!e.s) e.s = U.styleRow(e.r, colorMode)
+        return e.s
+    }
+    function toEnd() {
+        list.forceLayout()
+        list.contentY = list.originY + Math.max(0, list.contentHeight - list.height)
     }
 
     function applyScreen(m) {
-        if (m.cols !== cols || m.rows !== rows) { cols = m.cols; rows = m.rows }
+        var resized = m.cols !== cols || m.rows !== rows, reset = resized || !!m.alt !== altScreen
+        if (reset) { cols = m.cols; rows = m.rows; altScreen = !!m.alt; dropHistory() }
+        if (m.full || reset) screen = []
         exited = !!m.exited
-        for (var i = 0; i < m.lines.length; i++) {
-            var it = rowRep.itemAt(m.lines[i][0])
-            if (it) it.runs = m.lines[i][1]
-        }
+        var changed = {}, i
+        for (i = 0; i < m.lines.length; i++) { screen[m.lines[i][0]] = m.lines[i][1]; changed[m.lines[i][0]] = true }
+        for (i = 0; i < rows; i++) if (!screen[i]) screen[i] = []
+        screen.length = rows
         cursor = m.cur
+        opened = true
+        if (!isPc) {
+            var nsb = altScreen || m.sb === undefined ? 0 : m.sb, nmin = altScreen ? 0 : (m.sbMin || 0)
+            if (nsb < sb) { dropHistory(); reset = true }          // the program cleared the history
+            if (follow && base !== nmin) {                         // the PC has forgotten the oldest rows
+                base = nmin
+                for (var k in hist) if (+k < nmin) { delete hist[k]; histCount-- }
+                reset = true
+            }
+            if (sb !== nsb) reset = true
+            sb = nsb
+            liveAt = Math.max(0, sb - base)
+        }
+        if (cols === viewCols && rows === viewRows) adapting = false
+        else if (!isPc && !adapting) resizeTimer.restart()
+
+        if (reset || folded || live.length !== rows) { layLive(); resizeTicks(); redraw(); if (rowsFromEnd >= 0) { backToPlace(resized); fillView() } }
+        else {
+            var rowsOf = {}
+            for (var c in changed) { live[c] = entry(screen[c]); rowsOf[liveAt + (+c)] = true }
+            redraw(rowsOf)
+        }
+        if (!altScreen && !isPc) histLater.restart()
+    }
+
+    // Rows just above the live screen are fetched once the output calms down,
+    // so that they are already there when the finger comes.
+    Timer { id: histLater; interval: 1200; onTriggered: tv.fill(tv.sb - 80, tv.sb) }
+    // Rows around what is on screen.
+    function fillView() {
+        if (isPc) { if (!histAsked && !histLoading) fillPc(); return }
+        var top = base + Math.floor((list.contentY - list.originY) / ch)
+        fill(top - 120, top + viewRows + 40)
+    }
+    function fill(from, to) {
+        if (altScreen || histLoading || !attachedId || sb < 0) return
+        from = Math.max(base, from); to = Math.min(sb, to)
+        while (to > from && hist[to - 1]) to--
+        while (from < to && hist[from]) from++
+        if (from >= to) return
+        histLoading = true
+        var id = sessionId, c = cols, n = Math.min(300, to - from)
+        app.request("session.scrollback", { id: id, before: to, count: n }, function (err, d) {
+            tv.histLoading = false
+            if (err || !d || id !== tv.sessionId || c !== tv.cols || tv.altScreen) return
+            var got = {}
+            for (var i = 0; i < d.lines.length; i++) {
+                var at = d.start + i
+                if (!tv.hist[at]) tv.histCount++
+                tv.hist[at] = tv.entry(d.lines[i])
+                got[at - tv.base] = true
+            }
+            // rows the PC no longer has: do not ask for them again
+            for (var j = to - n; j < to; j++) if (!tv.hist[j]) tv.hist[j] = tv.entry([])
+            tv.redraw(got, true)
+            if (!tv.follow) tv.fillView()
+        })
+    }
+
+    // Terminals of the PC: only classic consoles have a history, read at once.
+    property var pcRows: []
+    function layPc() {
+        var h = {}, n = 0
+        pcRows.forEach(function (x) { (folded ? U.foldRow(x, viewCols) : [x]).forEach(function (y) { h[n++] = entry(y) }) })
+        hist = h; histCount = n; base = 0; liveAt = n
+    }
+    function fillPc() {
+        var id = sessionId
+        histLoading = true
+        app.request("session.scrollback", { id: id, count: 400 }, function (err, d) {
+            tv.histLoading = false
+            if (id !== tv.sessionId) return
+            tv.histAsked = true
+            if (err || !d || !d.lines.length) return
+            tv.pcRows = d.lines
+            tv.rebuild()
+        })
+    }
+
+    // Full-screen programs (Claude Code in full screen, less, vim…): the swipe
+    // becomes turns of the mouse wheel, grouped to spare the link.
+    property real wheelLeft: 0
+    function wheelBy(px) {
+        wheelLeft += px / ch / 3
+        if (!wheelTimer.running) wheelTimer.start()
+    }
+    Timer {
+        id: wheelTimer
+        interval: 120
+        onTriggered: {
+            var n = wheelLeft > 0 ? Math.floor(wheelLeft) : Math.ceil(wheelLeft)
+            if (!n) return
+            wheelLeft -= n
+            if (app.features.indexOf("scroll") >= 0) app.send("session.wheel", { id: tv.sessionId, n: n })
+            else tv.sendKey(n < 0 ? "pageup" : "pagedown")
+        }
     }
 
     // ------------------------------------------------------------ input
-    function sendText(t) { if (t) app.send("session.input", { id: sessionId, data: t }) }
-    function sendKey(k, mods) { app.send("session.key", { id: sessionId, key: k, mods: mods || {} }) }
+    function typing() { if (!follow) { follow = true; toEnd() } }
+    function sendText(t) { if (t) { typing(); app.send("session.input", { id: sessionId, data: t }) } }
+    function sendKey(k, mods) { typing(); app.send("session.key", { id: sessionId, key: k, mods: mods || {} }) }
 
     function keyName(k) {
         switch (k) {
@@ -100,6 +294,9 @@ Rectangle {
     Keys.onPressed: (e) => {
         if (!sessionId) return
         var ctrl = !!(e.modifiers & Qt.ControlModifier), alt = !!(e.modifiers & Qt.AltModifier), shift = !!(e.modifiers & Qt.ShiftModifier)
+        if (e.key === Qt.Key_Control || e.key === Qt.Key_Shift || e.key === Qt.Key_Alt || e.key === Qt.Key_AltGr) return
+        var armed = keyPad.take()       // Ctrl, Alt, Maj tapped on the floating keys
+        ctrl = ctrl || armed.ctrl; alt = alt || armed.alt; shift = shift || armed.shift
         // Ctrl+Shift shortcuts for the app itself
         if (ctrl && shift && e.key === Qt.Key_V) { pasteSheet.openIt(); e.accepted = true; return }
         if (ctrl && shift && e.key === Qt.Key_C) { copyView.openIt(); e.accepted = true; return }
@@ -130,8 +327,27 @@ Rectangle {
         }
     }
 
-    function fontBigger() { app.setSetting("fontSize", Math.min(48, app.settings.fontSize + 2)) }
-    function fontSmaller() { app.setSetting("fontSize", Math.max(14, app.settings.fontSize - 2)) }
+    function fontBigger() { setFont(app.settings.fontSize + 2) }
+    function fontSmaller() { setFont(app.settings.fontSize - 2) }
+    function setFont(px) {
+        px = Math.max(14, Math.min(48, Math.round(px)))
+        if (px === app.settings.fontSize) return
+        keepPlace()
+        app.setSetting("fontSize", px)
+        backToPlace(true)
+    }
+    // Reading the history while the size changes: the rows get another height,
+    // and the PC lays the text out again. Stay at the same distance of the end.
+    property real rowsFromEnd: -1
+    function keepPlace() { if (!follow && !isPc) rowsFromEnd = (list.originY + list.contentHeight - list.contentY - list.height) / ch }
+    function backToPlace(wait) {
+        if (rowsFromEnd < 0) return
+        follow = false
+        list.forceLayout()
+        list.contentY = Math.max(list.originY, list.originY + list.contentHeight - list.height - rowsFromEnd * ch)
+        if (wait) placeDone.restart()    // the program may redraw for a moment
+    }
+    Timer { id: placeDone; interval: 1000; onTriggered: { tv.rowsFromEnd = -1; tv.fillView() } }
 
     // ------------------------------------------------------------ top bar
     Rectangle {
@@ -154,10 +370,11 @@ Rectangle {
             Row {
                 spacing: 14
                 width: parent.width
-                Text { text: tv.info.name || "Terminal"; font.pixelSize: 32; font.bold: true; elide: Text.ElideRight; width: Math.min(implicitWidth, parent.width - st.width - 20) }
+                TextMetrics { id: nameSize; text: tv.info.name || "Terminal"; font.pixelSize: 32; font.bold: true }
+                Text { text: nameSize.text; font: nameSize.font; elide: Text.ElideRight; width: Math.min(nameSize.advanceWidth + 4, parent.width - st.width - 20) }
                 Pill { id: st; text: U.statusLabel(tv.info); dark: tv.info.status === "waiting" || tv.info.status === "done"; anchors.verticalCenter: parent.verticalCenter; fontSize: 20 }
             }
-            Text { width: parent.width; text: tv.isPc ? "ouvert sur le PC · " + tv.info.shell + " · " + tv.cols + "×" + tv.rows : U.shortPath(tv.info.cwd || ""); font.pixelSize: 22; color: "#444444"; elide: Text.ElideMiddle }
+            Text { width: parent.width; text: tv.isPc ? "ouvert sur le PC · " + tv.info.shell + " · " + tv.cols + "×" + tv.rows + (tv.folded ? " · lignes longues repliées" : "") : U.shortPath(tv.info.cwd || ""); font.pixelSize: 22; color: "#444444"; elide: Text.ElideMiddle }
         }
         MouseArea { anchors.left: backBtn.right; anchors.right: tools.left; height: parent.height; onClicked: renameSheet.openIt() }
         Row {
@@ -166,7 +383,7 @@ Rectangle {
             spacing: 10
             Btn { small: true; visible: !tv.isPc; text: "Lancer"; onClicked: launchSheet.openIt() }
             Btn { small: true; visible: !tv.isPc; text: "Fichiers"; onClicked: app.openFiles(tv.info.cwd) }
-            Btn { small: true; visible: !tv.isPc; text: "Git"; onClicked: gitSheet.openFor(tv.info.cwd) }
+            Btn { small: true; text: "Git"; onClicked: app.openGit(tv.info.cwd || "") }
             Btn { small: true; text: "Copier"; onClicked: copyView.openIt() }
             Btn { small: true; text: "Coller"; onClicked: pasteSheet.openIt() }
             Btn { small: true; text: "A−"; onClicked: tv.fontSmaller() }
@@ -179,7 +396,7 @@ Rectangle {
     // ------------------------------------------------------------ grid
     Item {
         id: grid
-        objectName: "clipped-by-design"   // a PC terminal taller than the screen shows its last lines
+        objectName: "clipped-by-design"   // rows scroll under the edges
         anchors.top: topBar.bottom
         anchors.bottom: keyBar.top
         anchors.left: parent.left
@@ -187,62 +404,108 @@ Rectangle {
         anchors.margins: 12
         clip: true
 
-        Repeater {
-            id: rowRep
-            model: tv.rows
-            delegate: Item {
-                property var runs: []
-                y: index * tv.ch + tv.yShift
-                width: grid.width
-                height: tv.ch
-                Repeater {
-                    model: parent.runs
-                    delegate: Item {
-                        readonly property int flags: modelData[4]
-                        readonly property bool inv: (flags & 8) !== 0
-                        readonly property int cells: (flags & 64) ? 2 : modelData[1].length
-                        x: modelData[0] * tv.cw
-                        width: cells * tv.cw
-                        height: tv.ch
-                        Rectangle {
-                            anchors.fill: parent
-                            visible: modelData[3] !== "" || parent.inv
-                            color: parent.inv ? U.termColor(modelData[2], "fg", tv.colorMode) : U.termColor(modelData[3], "bg", tv.colorMode)
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: modelData[1]
-                            font.family: app.mono
-                            font.pixelSize: tv.fontPx
-                            font.bold: (parent.flags & 1) !== 0
-                            font.italic: (parent.flags & 2) !== 0
-                            font.underline: (parent.flags & 4) !== 0
-                            font.strikeout: (parent.flags & 32) !== 0
-                            color: parent.inv ? (modelData[3] ? U.termColor(modelData[3], "bg", tv.colorMode) : "white")
-                                              : ((parent.flags & 16) && !modelData[2] ? "#666666" : U.termColor(modelData[2], "fg", tv.colorMode))
-                        }
-                    }
+        // Two fingers: the text grows with them, as a picture of what is there;
+        // the terminal itself is laid out again once, when they leave.
+        PinchArea {
+            id: pinch
+            anchors.fill: parent
+            property bool busy: false
+            property int px: tv.fontPx           // size under the fingers
+            property real cx: 0
+            property real cy: 0
+            onPinchStarted: (p) => { list.cancelFlick(); cx = p.startCenter.x; cy = p.startCenter.y; px = tv.fontPx; busy = true }
+            onPinchUpdated: (p) => px = Math.max(14, Math.min(48, Math.round(tv.fontPx * p.scale)))
+            onPinchFinished: { var to = px; busy = false; tv.setFont(to) }
+
+            ListView {
+                id: list
+                transform: Scale { origin.x: pinch.cx; origin.y: pinch.cy; xScale: pinch.busy ? pinch.px / tv.fontPx : 1; yScale: xScale }
+                width: parent.width
+                // whole rows only, so that the top one is never cut in half
+                height: Math.max(0, Math.min(parent.height, tv.viewRows * tv.ch))
+                model: ticks
+                interactive: !tv.wheelOnly
+                boundsBehavior: Flickable.StopAtBounds
+                cacheBuffer: Math.max(0, height)
+                reuseItems: true
+                // Follows the finger like a document, and stops soon after it.
+                flickDeceleration: 6000
+                maximumFlickVelocity: 6000
+                delegate: TermRow {
+                    readonly property bool isTermRow: true
+                    readonly property int at: index
+                    function refresh() { cells = tv.styled(index) }
+                    width: list.width
+                    height: tv.ch
+                    cw: tv.cw
+                    px: tv.fontPx
+                    face: app.mono
+                    Component.onCompleted: refresh()
+                    onAtChanged: refresh()
+                    ListView.onReused: refresh()
+                }
+                onMovementStarted: tv.follow = false
+                onMovementEnded: {
+                    tv.follow = atYEnd || contentY >= originY + contentHeight - height - tv.ch / 2
+                    if (tv.stale) tv.redraw()
+                    tv.fillView()
+                }
+                onContentYChanged: if (moving) tv.fillView()
+                onHeightChanged: if (tv.follow) tv.toEnd()
+                onContentHeightChanged: if (tv.follow && !moving) Qt.callLater(tv.toEnd)
+
+                // Inside the list, so that a swipe scrolls and a tap gives the keyboard back.
+                MouseArea {
+                    parent: list.contentItem
+                    y: list.contentY; width: list.width; height: list.height
+                    property real y0: 0
+                    onPressed: (m) => { y0 = m.y; if (!list.interactive) return; tv.fillView() }
+                    onPositionChanged: (m) => { if (tv.wheelOnly) { tv.wheelBy(y0 - m.y); y0 = m.y } }
+                    onClicked: tv.forceActiveFocus()
+                    onPressAndHold: if (!tv.wheelOnly) copyView.openIt()
+                }
+                Rectangle {
+                    id: cursorBox
+                    parent: list.contentItem
+                    z: 2
+                    readonly property int row: (tv.foldAt[tv.cursor[1]] || 0) + (tv.folded ? Math.floor(tv.cursor[0] / tv.viewCols) : 0)
+                    visible: tv.opened && tv.cursor[2] === 1 && !tv.exited
+                    x: (tv.folded ? tv.cursor[0] % tv.viewCols : tv.cursor[0]) * tv.cw - 1
+                    y: list.originY + (tv.liveAt + row) * tv.ch
+                    width: tv.cw + 2
+                    height: tv.ch
+                    color: "transparent"
+                    border.width: 3
+                    border.color: "black"
                 }
             }
         }
 
-        Rectangle {
-            id: cursorBox
-            visible: tv.cursor[2] === 1 && !tv.exited
-            x: tv.cursor[0] * tv.cw - 1
-            y: tv.cursor[1] * tv.ch + tv.yShift
-            width: tv.cw + 2
-            height: tv.ch
-            color: "transparent"
-            border.width: 3
-            border.color: "black"
-        }
+        FastInk { anchors.fill: parent; on: list.moving || pinch.busy }
 
-        // Tap on the terminal: take the keyboard focus back.
-        MouseArea {
-            anchors.fill: parent
-            onClicked: tv.forceActiveFocus()
-            onPressAndHold: copyView.openIt()
+        // Where we are in the history.
+        Rectangle {
+            visible: list.contentHeight > list.height + 4 && !tv.follow
+            anchors.right: parent.right
+            width: 8; radius: 4; color: "#888888"
+            height: Math.max(50, list.height * list.height / Math.max(1, list.contentHeight))
+            y: (list.height - height) * (list.contentY - list.originY) / Math.max(1, list.contentHeight - list.height)
+        }
+        Row {
+            anchors.right: parent.right; anchors.rightMargin: 24
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+            spacing: 12
+            Pill { visible: tv.histLoading && !tv.follow; anchors.verticalCenter: parent.verticalCenter; text: "suite de l'historique…"; fontSize: 24 }
+            Btn { visible: !tv.follow; small: true; primary: true; text: "↓ Revenir au direct"; onClicked: { tv.follow = true; tv.toEnd(); tv.forceActiveFocus() } }
+        }
+        Pill { visible: pinch.busy; anchors.centerIn: parent; dark: true; fontSize: 40; text: "Taille " + pinch.px }
+        Pill { visible: tv.adapting && !pinch.busy; anchors.right: parent.right; anchors.rightMargin: 24; y: 16; dark: true; fontSize: 26; text: "Adaptation à l'écran : " + tv.viewCols + " × " + tv.viewRows + "…" }
+        LinkBar { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; typing: true }
+        Rectangle {
+            visible: !tv.opened && app.online
+            anchors.centerIn: parent
+            width: 820; height: openLoad.height + 70; radius: 16; border.width: 4
+            Loading { id: openLoad; anchors.centerIn: parent; width: parent.width - 80; active: parent.visible; label: "Ouverture du terminal…" }
         }
 
         Rectangle {
@@ -270,7 +533,8 @@ Rectangle {
         id: keyBar
         anchors.bottom: parent.bottom
         width: parent.width
-        height: composeMode ? 190 : 96
+        height: composeMode ? 100 : 0
+        visible: composeMode
         color: "white"
         Rectangle { width: parent.width; height: 3; color: "black" }
         Field {
@@ -285,42 +549,22 @@ Rectangle {
             onAccepted: { tv.sendText(text + "\r"); text = "" }
         }
         Btn { id: composeSend; visible: tv.composeMode; small: true; anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: compose.verticalCenter; text: "Envoyer ⏎"; onClicked: { tv.sendText(compose.text + "\r"); compose.text = "" } }
-        Flickable {
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 8
-            x: 10
-            width: parent.width - 20
-            height: 78
-            contentWidth: keysRow.width
-            flickableDirection: Flickable.HorizontalFlick
-            clip: true
-            Row {
-                id: keysRow
-                spacing: 8
-                Repeater {
-                    model: [
-                        { l: "Échap", k: "escape" }, { l: "Tab", k: "tab" }, { l: "⇧Tab", k: "tab", s: true },
-                        { l: "↑", k: "up" }, { l: "↓", k: "down" }, { l: "←", k: "left" }, { l: "→", k: "right" },
-                        { l: "Ctrl+C", k: "c", c: true }, { l: "Ctrl+D", k: "d", c: true }, { l: "Ctrl+R", k: "r", c: true },
-                        { l: "Ctrl+L", k: "l", c: true }, { l: "Ctrl+Z", k: "z", c: true }, { l: "⏎", k: "enter" },
-                        { l: "⇧⏎", k: "enter", s: true }, { l: "PgPréc", k: "pageup" }, { l: "PgSuiv", k: "pagedown" },
-                        { l: "/", t: "/" }, { l: "!", t: "!" }, { l: "@", t: "@" }
-                    ]
-                    delegate: Btn {
-                        small: true
-                        height: 78
-                        width: Math.max(96, implicitWidth)
-                        text: modelData.l
-                        onClicked: {
-                            if (modelData.t) tv.sendText(modelData.t)
-                            else tv.sendKey(modelData.k, { ctrl: !!modelData.c, shift: !!modelData.s })
-                            tv.forceActiveFocus()
-                        }
-                    }
-                }
-                Btn { small: true; height: 78; text: tv.composeMode ? "Clavier direct" : "Saisie bloc"; checked: tv.composeMode; onClicked: { tv.composeMode = !tv.composeMode; if (tv.composeMode) compose.focusIt(); else tv.forceActiveFocus() } }
-            }
-        }
+    }
+
+    FastInk { anchors.fill: parent; on: keyPad.active }
+    KeyPad {
+        id: keyPad
+        visible: tv.opened && !tv.exited
+        parent: grid
+        z: 5
+        composing: tv.composeMode
+        open: app.settings.padOpen === true
+        fx: app.settings.padX === undefined ? 1 : app.settings.padX
+        fy: app.settings.padY === undefined ? 0.5 : app.settings.padY
+        onMoved: { app.setSetting("padOpen", open); app.setSetting("padX", fx); app.setSetting("padY", fy) }
+        onKey: (k, m) => { tv.sendKey(k, m); if (!tv.composeMode) tv.forceActiveFocus() }
+        onTyped: (t) => { tv.sendText(t); if (!tv.composeMode) tv.forceActiveFocus() }
+        onCompose: { tv.composeMode = !tv.composeMode; if (tv.composeMode) compose.focusIt(); else tv.forceActiveFocus() }
     }
 
     // ------------------------------------------------------------ sheets
@@ -391,17 +635,19 @@ Rectangle {
         title: "Lancer dans " + U.base(tv.info.cwd || "")
         wide: true
         property var found: null   // not "data": every Item already has one
+        property string error: ""
         function openIt() {
             found = null
+            error = ""
             open()
-            app.request("launchers", { cwd: tv.info.cwd }, function (err, d) { if (!err) launchSheet.found = d })
+            app.request("launchers", { cwd: tv.info.cwd }, function (err, d) { if (err) launchSheet.error = err; else launchSheet.found = d })
         }
         onClosed: tv.forceActiveFocus()
         function run(cmd) { tv.sendText(cmd + "\r"); close() }
         Column {
             width: parent.width
             spacing: 16
-            Text { visible: !launchSheet.found; text: "Chargement…"; font.pixelSize: 28 }
+            Loading { width: parent.width; active: !launchSheet.found && launchSheet.error === ""; error: launchSheet.error; label: "Lecture des commandes du dossier…"; onRetry: launchSheet.openIt() }
             Text { width: parent.width; font.pixelSize: 22; color: "#555555"; wrapMode: Text.Wrap
                 text: "Touchez une commande pour la taper et l'exécuter dans ce terminal. Appui long : la taper sans l'exécuter." }
             Text { visible: !!launchSheet.found; text: "Agents"; font.pixelSize: 30; font.bold: true }
@@ -440,6 +686,5 @@ Rectangle {
 
     CloseSheet { id: closeSheet; onClosed: tv.forceActiveFocus() }
     PasteSheet { id: pasteSheet; onPasteText: (t) => { app.send("session.paste", { id: tv.sessionId, text: t }); tv.forceActiveFocus() }; onClosed: tv.forceActiveFocus() }
-    GitSheet { id: gitSheet; onClosed: tv.forceActiveFocus() }
     CopyView { id: copyView; sessionId: tv.sessionId; onClosed: tv.forceActiveFocus() }
 }

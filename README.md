@@ -115,6 +115,7 @@ Il ne fait jamais de `umount -R /etc`, qui casse SSH sur la Paper Pro (voir Dép
 |---|---|
 | **Terminaux** | Liste les terminaux ouverts depuis la tablette, puis **ceux déjà ouverts sur le PC** (onglets Windows Terminal, consoles, terminaux VS Code). On peut taper dans tous. Les sessions où Claude attend une réponse sont mises en avant. **Fermer** arrête vraiment un terminal. « Reprendre… » liste les conversations Claude et Codex. |
 | **Projets** | Les dossiers git et ceux où Claude a déjà tourné. **+ Ajouter un projet** ouvre un navigateur de dossiers. Chaque projet a ses boutons : Claude, Terminal, Fichiers, Git. |
+| **Git** | Comme GitHub Desktop : fichiers modifiés, différences, commit, fetch, pull, push, historique, branches, mise de côté. Aussi par le bouton **Git** d'un terminal. |
 | **Fichiers** | L'explorateur du PC : copier, couper, coller, renommer, corbeille, aperçus PDF et images, édition de texte, « Terminal ici », « ★ Projet ». |
 | **Reçus** | Ce que Claude ou vous avez envoyé (PDF, captures, notes), en couleur, classé par jour et rattaché au terminal d'origine. Ce qui a été ouvert reste lisible hors ligne. |
 | **Presse-papiers** | Tout ce qui est copié sur le PC (Ctrl+C) ou depuis la tablette. Touchez une entrée pour la coller dans un terminal. Les mots de passe copiés depuis un gestionnaire sont ignorés. |
@@ -128,6 +129,11 @@ Il ne fait jamais de `umount -R /etc`, qui casse SSH sur la Paper Pro (voir Dép
 - Connexion lente : choisissez PC → Rafraîchissement → **Économe**.
 
 **Après un redémarrage de la tablette** : appuyez 3 fois sur power, puis ouvrez AppLoad → Paper Desk. Tailscale redémarre tout seul.
+
+### Dans un terminal
+
+- **Défiler** : glissez un doigt, le texte suit. **Zoomer** : pincez à deux doigts, ou `A−` / `A+`.
+- **Touches** : la pastille ⌨ s'ouvre en clavier flottant, à déplacer où vous voulez. Maintenez une flèche ou ⌫ pour la répéter. Un appui sur Ctrl, Alt ou Maj vaut pour la touche suivante, un appui long le verrouille.
 
 ### Envoyer vers la tablette : la commande `paper`
 
@@ -231,6 +237,12 @@ Après `tools/deploy.sh ui`, l'onglet PC → « Recharger l'interface » appliqu
 pip install PySide6 PySide6-Addons    # une fois
 python tools/uicheck.py               # ~5 min, service PC lancé
 python tools/uicheck.py --only fichiers-perso,recus-pdf --no-scroll
+```
+
+Pour le terminal (taille, défilement, zoom, coupures), à travers un réseau mobile simulé :
+
+```bash
+python tools/termcheck.py --orient portrait
 ```
 
 Le banc ouvre la vraie interface sur le PC, servie par le vrai relais de la tablette et branchée sur le service. Chaque écran est ouvert (page, feuille, sélection, visionneuse…) **en paysage et en portrait**. Pour chacun, le banc signale :

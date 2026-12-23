@@ -7,9 +7,11 @@ Item {
     id: page
     property var projects: []
     property bool loading: false
+    property string error: ""
     function load() {
         loading = true
-        app.request("projects.list", {}, function (e, d) { page.loading = false; if (!e) { page.projects = d; app.kvSet("projects", d) } })
+        error = ""
+        app.request("projects.list", {}, function (e, d) { page.loading = false; if (e) page.error = e; else { page.projects = d; app.kvSet("projects", d) } })
     }
     Connections { target: app; function onConnectedChanged() { page.load() } }
     Component.onCompleted: { app.kvGet("projects", function (d) { if (d && !page.projects.length) page.projects = d }); load() }
@@ -59,18 +61,26 @@ Item {
                     spacing: 10
                     topPadding: 8
                     Btn { small: true; primary: true; text: "Claude"; onClicked: app.newTerminal({ cwd: modelData.path, preset: "claude", title: "Claude · " + modelData.name }) }
-                    Btn { small: true; text: "Démarrer…"; onClicked: newSheet.openIt(modelData.path) }
                     Btn { small: true; text: "Terminal"; onClicked: app.newTerminal({ cwd: modelData.path }) }
+                    Btn { small: true; text: "Autre outil ▾"; onClicked: newSheet.openIt(modelData.path) }
                     Btn { small: true; text: "Fichiers"; onClicked: app.openFiles(modelData.path) }
-                    Btn { small: true; visible: modelData.git; text: "Git"; onClicked: gitSheet.openFor(modelData.path) }
+                    Btn { small: true; visible: modelData.git; text: "Git"; onClicked: app.openGit(modelData.path) }
                     Btn { small: true; text: modelData.fav ? "★" : "☆"; onClicked: app.act("projects.favorite", { path: modelData.path, on: !modelData.fav }, function () { page.load() }) }
                 }
             }
         }
     }
 
+    Loading {
+        anchors.top: filter.bottom; anchors.topMargin: 40
+        width: parent.width
+        active: page.loading && !page.projects.length
+        error: page.projects.length ? "" : page.error
+        label: "Recherche des projets du PC…"
+        onRetry: page.load()
+    }
+
     NewTerminalSheet { id: newSheet }
-    GitSheet { id: gitSheet }
 
     Pager { id: pager; flick: projList }
 }

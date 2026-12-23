@@ -119,11 +119,17 @@ Rectangle {
         }
     }
 
-    Text {
+    Loading {
+        id: load
+        z: 2
         anchors.centerIn: parent
-        visible: v.loading || v.err !== ""
-        text: v.err !== "" ? "Erreur : " + v.err : "Chargement…"
-        font.pixelSize: 32
+        width: 800
+        readonly property bool fetching: v.kind === "image" && img.status === Image.Loading
+        active: v.loading || fetching
+        error: v.err !== "" ? v.err : (v.kind === "image" && img.status === Image.Error ? "image non reçue" : "")
+        value: fetching ? app.downloadValue() : -1
+        label: fetching ? "Réception de l'image…  " + app.downloadText() : "Chargement de " + (v.spec.title || "") + "…"
+        onRetry: v.show(v.spec)
     }
 
     // ------------------------------------------------------------ content
@@ -172,7 +178,14 @@ Rectangle {
                             Component.onCompleted: if (near) wanted = true
                             source: wanted ? v.pageUrl(index) : ""
                         }
-                        Text { anchors.centerIn: parent; visible: pimg.status !== Image.Ready; text: pimg.status === Image.Error ? "Page " + (index + 1) + " indisponible" : "Page " + (index + 1) + "…"; font.pixelSize: 30; color: "#666666" }
+                        Loading {
+                            anchors.centerIn: parent; width: 640
+                            active: pimg.status === Image.Loading
+                            error: pimg.status === Image.Error ? "page " + (index + 1) + " non reçue" : ""
+                            value: app.downloadValue()
+                            label: "Page " + (index + 1) + "…  " + app.downloadText()
+                            onRetry: { pimg.wanted = false; pimg.wanted = true }
+                        }
                     }
                 }
             }
@@ -218,10 +231,19 @@ Rectangle {
             anchors.fill: parent
             enabled: v.kind === "pdf" || v.kind === "image"
             property real startZoom: 1
-            onPinchStarted: startZoom = v.zoom
-            onPinchUpdated: (p) => v.zoom = Math.max(1, Math.min(3, startZoom * p.scale))
+            onPinchStarted: { startZoom = v.zoom; zooming.on = true }
+            onPinchUpdated: (p) => {
+                // what is between the fingers stays there
+                var old = v.zoom, x = p.center.x - flick.contentX, y = p.center.y - flick.contentY
+                v.zoom = Math.max(1, Math.min(3, startZoom * p.scale))
+                var k = v.zoom / old
+                flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, p.center.x * k - x))
+                flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), p.center.y * k - y))
+            }
+            onPinchFinished: zooming.on = false
         }
     }
+    FastInk { id: zooming; anchors.fill: flick }
 
     Column {
         id: navCol

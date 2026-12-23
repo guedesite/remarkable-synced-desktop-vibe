@@ -23,7 +23,18 @@
 - Le PC garde l'état complet de chaque écran de terminal. Il n'envoie que les **lignes modifiées**, au plus une fois par `frameInterval` (250 ms par défaut, 1 s en mode « Économe »).
 - Rien n'est envoyé pour un terminal que personne ne regarde. Le reste du temps, seuls les aperçus de la liste circulent, toutes les 5 s.
 - Les fichiers ne transitent pas pour copier ou coller : ces opérations ont lieu sur le PC. Seuls les fichiers ouverts (Reçus, aperçus) sont téléchargés, puis gardés en cache sur la tablette.
-- Défilement : `Pager.qml` remet le contenu en place pendant le geste, puis saute d'une page au relâchement. L'écran à encre ne se redessine qu'une fois.
+- Le PC attend l'accusé de réception des écrans (`session.ack`) : deux au plus sont en route. Sur un réseau lent, la tablette saute directement au dernier état au lieu de rattraper un retard.
+- Terminal : l'historique et l'écran en direct forment une seule liste (`TerminalView.qml`). Chaque ligne d'historique a un numéro fixe et sa place dès le départ, puis elle est remplie quand elle arrive. Le texte suit le doigt sans attendre le PC.
+- Toutes les listes suivent le doigt (`Pager.qml`). Pendant le geste, `FastInk.qml` active le mode d'encre rapide de xochitl (`ScreenModeItem`, mode `Animation`, module `xofm.libs.epaper`) : environ 23 images par seconde au lieu de 10, mesuré sur une Paper Pro. Le rendu net revient à l'arrêt.
+
+## Liaison avec le PC (`tablet/backend/link.go`)
+
+- `wifi.go` : quand l'interface est ouverte, il coupe l'économie d'énergie du Wi-Fi (latence) et relance le Wi-Fi si NetworkManager se croit connecté alors que la radio ne l'est plus. Ce cas a été vu après une mise en veille.
+- Le relais garde lui-même la connexion ; l'interface ne parle qu'à lui, en local.
+- Les routes (USB, Tailscale) sont essayées ensemble, la dernière bonne avec 500 ms d'avance. Un essai a 30 s pour aboutir, et rien ne l'interrompt.
+- Après 9 s de silence, l'interface affiche « Réseau lent ». Après 12 s, une seconde connexion se prépare, et l'ancienne reste utilisée si elle revient.
+- L'interface reçoit `{t:'link', state:'connecting'|'up'|'slow'}` et `{t:'download', …}` pour ses barres de chargement.
+- Compatibilité : `hello` renvoie `features`. Sans `git` ou `ack`, l'interface garde l'ancien comportement.
 
 ## Format d'un écran
 
@@ -58,6 +69,11 @@ run = [colonne, texte, fg, bg, flags]      '' = couleur par défaut ; flags : 1 
 - Ne pas placer de `MouseArea` ancrée (`anchors.fill`…) dans une `Column`.
 - Les erreurs s'affichent avec `journalctl -u xochitl | grep qml`.
 
+### PC
+
+- xterm doit recevoir `windowsPty`, sinon sa copie de l'écran se décale de la console à chaque redimensionnement (test : `pc/test/resize.test.mjs`).
+- Le `conhost.exe` de Windows 10 plante (« saturation de mémoire tampon ») au redimensionnement d'un terminal qui a un long historique. Sous Windows 10, `sessions.js` utilise la console plus récente fournie avec node-pty (`useConptyDll`).
+
 ### Système de la tablette
 
 - `/etc` est un overlay, et la clé d'hôte SSH y est montée en bind. **Ne jamais faire `umount -R /etc`** : cela coupe SSH jusqu'à une restauration.
@@ -86,5 +102,6 @@ tablet/
   backend/            relais Go
   tripletap/          triple appui sur power → démarrer xovi
 claude/skills/paperpro/  skill Claude Code (installée par setup-claude.js)
-tools/                install-tablet.sh, deploy.sh, outils de test (capture, toucher, frappe)
+tools/                install-tablet.sh, deploy.sh, outils de test (capture, toucher, frappe),
+                      uicheck.py (écrans), termcheck.py (terminal), badnet.mjs (mauvais réseau)
 ```

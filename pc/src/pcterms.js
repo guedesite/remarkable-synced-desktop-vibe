@@ -5,7 +5,7 @@ import { spawn, execFile } from 'node:child_process';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PC_DIR, log } from './config.js';
-import { GLYPH_SUB } from './sessions.js';
+import { GLYPH_SUB, Flow } from './sessions.js';
 
 // Same glyph replacements as Paper Desk terminals (the tablet fonts lack some).
 const subGlyphs = (t) => t.replace(/[⌀-⏿✀-➿]/g, (c) => GLYPH_SUB[c] || c);
@@ -125,8 +125,22 @@ class PcTerm {
     return (count ? txt.slice(-count) : txt).join('\n');
   }
 
-  attachGrid(ws, cols, rows, interval) {
-    const st = { rows: [], timer: null, interval: Math.max(300, interval || 400), cursor: '', busy: false };
+  // Rows above the screen. Windows Terminal keeps them to itself: only classic consoles have some.
+  async scrollback(before, count) {
+    const s = await this.read(true);
+    const base = Math.max(0, s.lines.length - this.rows);
+    const end = Math.max(0, Math.min(before == null || before < 0 ? base : before, base));
+    const start = Math.max(0, end - count);
+    return { start, end, min: 0, cols: s.cols, lines: s.lines.slice(start, end) };
+  }
+
+  wheel(n) { return this.key(n < 0 ? 'pageup' : 'pagedown', {}); }
+
+  ack(ws, n) { const st = this.gridClients.get(ws); if (st && st.flow) st.flow.ack(n); }
+
+  attachGrid(ws, cols, rows, interval, ack) {
+    this.detach(ws);
+    const st = { rows: [], timer: null, interval: Math.max(300, interval || 400), cursor: '', busy: false, flow: new Flow(ack) };
     this.gridClients.set(ws, st);
     this.poll(ws, st, true);
   }
@@ -146,12 +160,12 @@ class PcTerm {
 
   // Poll the console screen and send the rows that changed.
   async poll(ws, st, full) {
-    if (!this.gridClients.has(ws)) return;
+    if (this.gridClients.get(ws) !== st) return;
     if (ws.readyState !== 1) { this.detach(ws); return; }
     try {
-      if (ws.bufferedAmount < 64 * 1024 || full) {
+      if ((ws.bufferedAmount < 64 * 1024 && !(st.flow && st.flow.full())) || full) {
         const s = await this.read(false);
-        if (!this.gridClients.has(ws)) return;
+        if (this.gridClients.get(ws) !== st) return;
         if (s.cols !== this.cols || s.rows !== this.rows) { this.cols = s.cols; this.rows = s.rows; st.rows = []; full = true; }
         const lines = [];
         for (let r = 0; r < s.lines.length; r++) {
@@ -167,7 +181,7 @@ class PcTerm {
         } else if (full || lines.length || curKey !== st.cursor) {
           st.cursor = curKey;
           if (lines.length) this.lastOutput = Date.now();
-          ws.send(JSON.stringify({ t: 'screen', id: this.id, cols: s.cols, rows: s.rows, full: !!full, cur: s.cur, lines, alt: false, exited: false, sb: 0 }));
+          ws.send(JSON.stringify({ t: 'screen', id: this.id, n: st.flow.next(), cols: s.cols, rows: s.rows, full: !!full, cur: s.cur, lines, alt: false, exited: false, sb: -1 }));
         }
         if (s.title && s.title !== this.title) { this.title = s.title; this.changed(); }
       }

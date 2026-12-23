@@ -15,6 +15,7 @@ Item {
     property bool loading: false
     property var history: []
     property var searchResults: null
+    property bool searching: false
 
     Connections {
         target: app
@@ -25,12 +26,23 @@ Item {
     // Start where we were asked to go (app.openFiles before this page existed), else at home.
     Component.onCompleted: { loadPlaces(); if (!path) navigate(app.filesWanted || "~") }
 
-    function loadPlaces() { app.request("fs.places", {}, function (e, d) { if (!e) page.places = d }) }
+    function loadPlaces() {
+        app.request("fs.places", { fast: true }, function (e, d) {
+            if (e) return
+            page.places = d
+            if (!d.explorer.length && app.features.indexOf("places") >= 0)
+                app.request("fs.explorer", {}, function (e2, w) { if (!e2) page.places = Object.assign({}, page.places, { explorer: w }) })
+        })
+    }
+    property string wanted: ""
     function navigate(p, keepSel) {
         if (!p) return
         loading = true
         searchResults = null
+        error = ""
+        wanted = p
         app.request("fs.list", { path: p, hidden: app.settings.showHidden }, function (e, d) {
+            if (page.wanted !== p) return   // another folder was touched meanwhile
             loading = false
             if (e) { page.error = e; return }
             if (d.path !== page.path) { if (page.path) page.history = page.history.concat([page.path]).slice(-30); if (!keepSel) clearSel() }
@@ -188,12 +200,20 @@ Item {
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; color: "#999999" }
         }
 
-        Text {
-            anchors.top: actionBar.bottom; anchors.topMargin: 20
-            visible: page.error !== ""
-            width: parent.width; wrapMode: Text.Wrap
-            text: "Impossible d'ouvrir : " + page.error
-            font.pixelSize: 28
+        // Over the previous folder's list, so that a touch is answered at once.
+        Rectangle {
+            z: 2
+            visible: page.loading || page.error !== ""
+            anchors.top: actionBar.bottom
+            width: parent.width; height: filesLoad.height + 48
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; color: "#999999" }
+            Loading {
+                id: filesLoad
+                y: 20; width: parent.width
+                active: page.loading; error: page.error
+                label: page.searching ? "Recherche dans " + U.base(page.path) + "…" : "Ouverture de " + (page.wanted === "~" ? "votre dossier" : U.base(page.wanted) || page.wanted) + "…"
+                onRetry: page.navigate(page.wanted)
+            }
         }
 
         ListView {
@@ -287,8 +307,8 @@ Item {
                 Btn { text: "Nouveau dossier"; onClicked: { folderMenu.close(); nameSheet.openIt("mkdir", "Nouveau dossier") } }
                 Btn { text: "Nouveau fichier"; onClicked: { folderMenu.close(); nameSheet.openIt("newfile", "notes.md") } }
                 Btn { text: "Rechercher…"; onClicked: { folderMenu.close(); searchSheet.open(); searchField.focusIt() } }
-                Btn { text: "Démarrer…"; onClicked: { folderMenu.close(); newSheet.openIt(page.path) } }
-                Btn { text: "Git"; visible: !!(page.listing && page.listing.git); onClicked: { folderMenu.close(); gitSheet.openFor(page.path) } }
+                Btn { text: "Autre outil ▾"; onClicked: { folderMenu.close(); newSheet.openIt(page.path) } }
+                Btn { text: "Git"; visible: !!(page.listing && page.listing.git); onClicked: { folderMenu.close(); app.openGit(page.path) } }
                 Btn { text: "Copier le chemin"; onClicked: { app.send("clip.set", { text: page.path }); app.toast("Chemin copié", ""); folderMenu.close() } }
                 Btn { text: app.settings.showHidden ? "Masquer les fichiers cachés" : "Afficher les fichiers cachés"; onClicked: { app.setSetting("showHidden", !app.settings.showHidden); folderMenu.close(); page.navigate(page.path, true) } }
                 Btn { text: "Ouvrir sur l'écran du PC"; onClicked: { app.send("explorer.open", { path: page.path }); folderMenu.close() } }
@@ -368,14 +388,13 @@ Item {
             Field { id: searchField; width: parent.width; placeholder: "Nom de fichier (plusieurs mots possibles)"; onAccepted: searchGo.clicked() }
             Btn { id: searchGo; text: "Rechercher"; primary: true; onClicked: {
                 searchSheet.close()
-                page.loading = true
-                app.request("fs.search", { path: page.path, query: searchField.text }, function (e, d) { page.loading = false; if (!e) page.searchResults = d })
+                page.loading = true; page.searching = true; page.error = ""
+                app.request("fs.search", { path: page.path, query: searchField.text }, function (e, d) { page.loading = false; page.searching = false; if (e) page.error = e; else page.searchResults = d })
             } }
         }
     }
 
     NewTerminalSheet { id: newSheet }
-    GitSheet { id: gitSheet }
 
     Pager { id: pager; flick: list }
     Pager { flick: side }

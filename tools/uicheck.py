@@ -66,8 +66,18 @@ STATES = [
     # Choosing a terminal from the viewer must show that terminal (it opened
     # hidden behind the viewer). Only opens it: nothing is pasted.
     ("visionneuse-puis-terminal", [("app", f"app.openViewer({{ kind: 'markdown', path: '{ROOT_SLASH}/README.md', title: 'README.md' }})"),
-                                   ("app", "var s = app.sessions.filter(function (x) { return x.status !== 'exited' })[0]; if (s) app.openTerminal(s.id); if (viewer.visible) throw new Error('la visionneuse cache le terminal ouvert')")]),
+                                   ("app", "var s = app.sessions.filter(function (x) { return x.status !== 'exited' })[0]; if (!s) throw new Error('ouvrez un terminal avant ce test'); app.openTerminal(s.id); if (viewer.visible) throw new Error('la visionneuse cache le terminal ouvert')")]),
     ("presse-papiers-vers-terminal", [("app", "app.go('clip')"), ("ClipboardPage", "target.openIt('npm run dev')")]),
+    ("git", [("app", f"app.openGit('{ROOT_SLASH}')")]),
+    ("git-diff", [("app", f"app.openGit('{ROOT_SLASH}')"), ("GitPage", "if (page.st && page.st.files.length) page.show(page.st.files[0], '')")]),
+    ("git-en-cours", [("app", f"app.openGit('{ROOT_SLASH}')"), ("GitPage", "page.shown = null; page.doing = 'push'; page.doingText = 'Writing objects: 42% (21/50)'; page.doingPct = 42")]),
+    ("git-historique", [("app", f"app.openGit('{ROOT_SLASH}')"), ("GitPage", "page.doing = ''; page.shown = null; page.tab = 'history'; page.commit = null; page.loadHistory(true)")]),
+    ("git-commit", [("app", f"app.openGit('{ROOT_SLASH}')"), ("GitPage", "page.tab = 'history'; page.openCommit('a07a5a6')")]),
+    ("git-branches", [("app", f"app.openGit('{ROOT_SLASH}')"), ("GitPage", "page.tab = 'changes'; page.shown = null; branchSheet.openIt()")]),
+    ("git-depots", [("app", f"app.openGit('{ROOT_SLASH}')"), ("GitPage", "repoSheet.openIt()")]),
+    ("git-menu", [("app", f"app.openGit('{ROOT_SLASH}')"), ("GitPage", "moreSheet.open()")]),
+    ("choisir-dossier-attente", [("app", "app.pickFolder('', 'Ouvrir ici', null)"), ("FolderPicker", "loading = true; error = ''")]),
+    ("choisir-dossier-echec", [("app", "app.pickFolder('', 'Ouvrir ici', null)"), ("FolderPicker", "loading = false; error = 'délai dépassé'")]),
     ("presse-papiers", [("app", "app.go('clip')")]),
     ("pc", [("app", "app.go('pc')")]),
     ("terminal-pc", [("app", "var s = app.sessions.filter(function (x) { return x.kind === 'pc' })[0]; if (s) app.openTerminal(s.id)")]),
@@ -85,7 +95,7 @@ def ensure_fonts():
     os.makedirs(d, exist_ok=True)
     f = os.path.join(d, "NotoSans.ttf")
     if not os.path.exists(f):
-        subprocess.run(["scp", "-q", "rmpp:/usr/share/fonts/ttf/noto/NotoSans-VariableFont_wdth,wght.ttf", f], check=False)
+        subprocess.run(["scp", "-q", "-o", "ConnectTimeout=3", "-o", "BatchMode=yes", "rmpp:/usr/share/fonts/ttf/noto/NotoSans-VariableFont_wdth,wght.ttf", f], check=False)
     return f if os.path.exists(f) else None
 
 
@@ -396,6 +406,8 @@ def main():
     ap.add_argument("--out", default=os.path.join(DATA, "out"))
     ap.add_argument("--only", default="")
     ap.add_argument("--no-scroll", action="store_true")
+    ap.add_argument("--orient", choices=list(SIZES), help="one orientation only")
+    ap.add_argument("--shared-relay", action="store_true", help="use the relay already running (several checks at once)")
     a = ap.parse_args()
     only = set(x for x in a.only.split(",") if x)
 
@@ -422,7 +434,7 @@ def main():
         fams = QFontDatabase.applicationFontFamilies(fid)
         if fams:
             QGuiApplication.setFont(QFont(fams[0]))
-    relay = start_relay()
+    relay = None if a.shared_relay else start_relay()
     total = 0
     names = static_collisions()
     log(f"[noms] {len(names)} problème(s)" if names else "[noms] ok")
@@ -430,10 +442,12 @@ def main():
         log(f"    {kind:<8} {where:<26} {what}")
     total += len(names)
     try:
-        harness = os.path.join(DATA, "harness.qml")
+        harness = os.path.join(DATA, f"harness-{os.getpid()}.qml")
         with open(harness, "w", encoding="utf-8") as fh:
             fh.write(HARNESS)
         for orient, (W, H) in SIZES.items():
+            if a.orient and orient != a.orient:
+                continue
             view = QQuickView()
             view.setResizeMode(QQuickView.SizeRootObjectToView)
             view.resize(W, H)
@@ -484,7 +498,8 @@ def main():
         log(f"\n{total} problème(s). Captures : {a.out}")
         return 1 if total else 0
     finally:
-        relay.terminate()
+        if relay:
+            relay.terminate()
 
 
 if __name__ == "__main__":

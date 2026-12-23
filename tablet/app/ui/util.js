@@ -154,7 +154,7 @@ function statusLabel(s) {
 // that wraps, keeping indentation (non-breaking spaces) and line breaks.
 function wrapCodeBlocks(md) {
     var out = [], inCode = false
-    var lines = String(md || "").split("\n")
+    var lines = String(md || "").split(/\r?\n/)
     for (var i = 0; i < lines.length; i++) {
         var l = lines[i]
         if (/^\s*(```|~~~)/.test(l)) { inCode = !inCode; out.push(""); continue }
@@ -165,4 +165,65 @@ function wrapCodeBlocks(md) {
         out.push(body ? ind + "`" + body + "`  " : "   ")   // two spaces = line break
     }
     return out.join("\n")
+}
+
+// ---------------------------------------------------------------- terminal rows
+// A row comes as runs [column, text, fg, bg, flags]. For drawing, runs that
+// look the same are joined: [column, text, colour, background, flags, cells].
+// Fewer texts to draw is what makes scrolling quick on the tablet.
+function styleRow(runs, mode) {
+    var out = [], cur = null
+    for (var i = 0; i < runs.length; i++) {
+        var r = runs[i], f = r[4], inv = (f & 8) !== 0, wide = (f & 64) !== 0
+        var fg = inv ? (r[3] ? termColor(r[3], "bg", mode) : "white")
+                     : ((f & 16) && !r[2] ? "#666666" : termColor(r[2], "fg", mode))
+        var bg = inv ? termColor(r[2], "fg", mode) : (r[3] ? termColor(r[3], "bg", mode) : "")
+        var look = f & 39   // bold, italic, underline, strikeout
+        var cells = wide ? 2 : r[1].length
+        var blank = !bg && !(look & 36) && /^ *$/.test(r[1])
+        if (cur && !wide && !cur[6] && cur[0] + cur[5] === r[0] && cur[3] === bg
+                && (blank && !(cur[4] & 36) || cur[2] === fg && cur[4] === look)) {
+            cur[1] += r[1]; cur[5] += cells
+            continue
+        }
+        if (blank) { cur = null; continue }   // nothing to draw
+        cur = [r[0], r[1], fg, bg, look, cells, wide]
+        out.push(cur)
+    }
+    return out
+}
+
+function rowText(runs) {
+    var s = ""
+    for (var i = 0; i < runs.length; i++) { while (s.length < runs[i][0]) s += " "; s += runs[i][1] }
+    return s
+}
+function rowWidth(runs) {
+    if (!runs.length) return 0
+    var r = runs[runs.length - 1]
+    return r[0] + ((r[4] & 64) ? 2 : r[1].length)
+}
+
+// Cut a row wider than w into several rows of at most w columns. Lines drawn
+// with box characters are shortened instead: folded, they would mean nothing.
+function foldRow(runs, w) {
+    var width = rowWidth(runs)
+    if (width <= w) return [runs]
+    var ruler = /^[\s─━═╌┄│┃╭╮╰╯┌┐└┘├┤┬┴┼▔▁_-]*$/.test(rowText(runs))
+    var rows = [], i, r
+    for (var y = 0; y * w < width; y++) rows.push([])
+    for (i = 0; i < runs.length; i++) {
+        r = runs[i]
+        if (r[4] & 64) { rows[Math.floor(r[0] / w)].push([r[0] % w, r[1], r[2], r[3], r[4]]); continue }
+        var x = r[0], t = r[1]
+        while (t.length) {
+            var room = w - x % w
+            rows[Math.floor(x / w)].push([x % w, t.substr(0, room), r[2], r[3], r[4]])
+            x += room; t = t.substr(room)
+        }
+    }
+    if (ruler) return [rows[0]]
+    // a frame's right border alone on its row, or blanks: nothing to read
+    while (rows.length > 1 && /^[\s│┃|]*$/.test(rowText(rows[rows.length - 1]))) rows.pop()
+    return rows
 }
