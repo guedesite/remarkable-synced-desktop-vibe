@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { log } from './config.js';
+import { GIT, winPath } from './gitexe.js';
 
 export const gitEvents = new EventEmitter();   // 'progress' { root, action, text, pct }
 
@@ -16,7 +17,7 @@ const ENV = {
 
 function git(cwd, args, { input, timeout = 20000, onErr, env } = {}) {
   return new Promise((resolve) => {
-    const p = spawn('git', ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], { cwd, windowsHide: true, env: { ...process.env, ...ENV, ...env } });
+    const p = spawn(GIT, ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], { cwd, windowsHide: true, env: { ...process.env, ...ENV, ...env } });
     const out = []; let err = '', timedOut = false;
     const t = setTimeout(() => { timedOut = true; p.kill(); }, timeout);
     p.stdout.on('data', (d) => out.push(d));
@@ -32,7 +33,7 @@ async function rootOf(cwd) {
   if (!cwd || !fs.existsSync(cwd)) throw new Error('dossier introuvable');
   const r = await git(cwd, ['rev-parse', '--show-toplevel']);
   if (r.code === -1) throw new Error('git est introuvable sur le PC');
-  return r.code === 0 ? path.resolve(r.out.trim()) : '';
+  return r.code === 0 ? winPath(r.out) : '';
 }
 
 // A name coming from the tablet must never be read as an option.
@@ -70,7 +71,7 @@ export async function status(cwd) {
   res.files.sort((a, b) => (b.k === 'U') - (a.k === 'U') || a.p.localeCompare(b.p, 'fr'));
   res.total = res.files.length;
   res.files = res.files.slice(0, 500);
-  const gitDir = dirR.out.trim();
+  const gitDir = winPath(dirR.out);
   const has = (f) => fs.existsSync(path.join(gitDir, f));
   res.busy = has('MERGE_HEAD') ? 'merge' : has('rebase-merge') || has('rebase-apply') ? 'rebase' : has('CHERRY_PICK_HEAD') ? 'cherry-pick' : '';
   res.stashes = stash.out.split('\n').filter(Boolean).slice(0, 20);

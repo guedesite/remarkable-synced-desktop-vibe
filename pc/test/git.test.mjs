@@ -13,9 +13,10 @@ process.env.GIT_CONFIG_GLOBAL = path.join(tmp, 'gitconfig');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\nname=Test\nemail=test@example.invalid\n[init]\ndefaultBranch=main\n');
 const G = await import('../src/git.js');
+const { GIT, findGit, winPath } = await import('../src/gitexe.js');
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
 
-const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' });
+const sh = (cwd, ...a) => execFileSync(GIT, a, { cwd, encoding: 'utf8', stdio: 'pipe' });
 let n = 0;
 function repo() {   // a server, the PC's clone, and a colleague's clone
   const d = path.join(tmp, 'r' + ++n); fs.mkdirSync(d);
@@ -29,6 +30,19 @@ function repo() {   // a server, the PC's clone, and a colleague's clone
   return { pc, other: path.join(d, 'autre') };
 }
 const w = (d, f, t) => fs.writeFileSync(path.join(d, f), t);
+
+test('git de MSYS2 ou Cygwin : chemins compris, Git for Windows préféré', async () => {
+  assert.equal(winPath('/c/Users/moi/dépôt\n'), 'C:\\Users\\moi\\dépôt');
+  assert.equal(winPath('/cygdrive/d/x'), 'D:\\x');
+  assert.equal(winPath('/c'), 'C:\\');
+  assert.equal(winPath('C:/Users/moi'), 'C:\\Users\\moi');
+  assert.equal(winPath(''), '');
+  const env = { ProgramFiles: 'C:\\Program Files' };
+  assert.equal(findGit(env, () => true), 'C:\\Program Files\\Git\\cmd\\git.exe');
+  assert.equal(findGit(env, () => false), 'git');
+  const { pc } = repo();
+  assert.equal((await G.status(pc)).root.toLowerCase(), pc.toLowerCase());
+});
 
 test('état : accents, espaces, renommage, supprimé, nouveau', async () => {
   const { pc } = repo();

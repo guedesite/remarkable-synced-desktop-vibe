@@ -6,6 +6,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { HOME, getConfig, getState } from './config.js';
 import { run } from './winutil.js';
+import { GIT, winPath } from './gitexe.js';
 
 // ------------------------------------------------------------ agent conversations
 const convCache = new Map(); // file -> { mtime, info }
@@ -214,10 +215,10 @@ export async function launchers(cwd) {
 
 // ------------------------------------------------------------ git
 export async function gitInfo(cwd) {
-  const g = (...args) => run('git', args, { cwd, timeout: 15000 });
+  const g = (...args) => run(GIT, args, { cwd, timeout: 15000 });
   const top = await g('rev-parse', '--show-toplevel');
   if (top.code !== 0) return { repo: false };
-  const root = top.stdout.trim().replace(/\//g, '\\');
+  const root = winPath(top.stdout);
   const [branch, status, logOut, branches, remotes] = await Promise.all([
     g('rev-parse', '--abbrev-ref', 'HEAD'),
     g('status', '--porcelain=v1', '-b', '--untracked-files=normal'),
@@ -243,9 +244,9 @@ export async function gitInfo(cwd) {
 
 export async function gitDiff(cwd, file) {
   const args = ['diff', '--no-color', '--stat=100'];
-  const stat = await run('git', args, { cwd });
-  const d = await run('git', file ? ['diff', '--no-color', '--', file] : ['diff', '--no-color'], { cwd });
+  const stat = await run(GIT, args, { cwd });
+  const d = await run(GIT, file ? ['diff', '--no-color', '--', file] : ['diff', '--no-color'], { cwd });
   let text = d.stdout;
-  if (!text.trim() && file) text = (await run('git', ['diff', '--no-color', '--cached', '--', file], { cwd })).stdout;
+  if (!text.trim() && file) text = (await run(GIT, ['diff', '--no-color', '--cached', '--', file], { cwd })).stdout;
   return { stat: stat.stdout, diff: text.slice(0, 400000) };
 }
