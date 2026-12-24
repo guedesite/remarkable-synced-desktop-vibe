@@ -337,6 +337,8 @@ def scroll_one(view, fl):
         # skip views hidden behind a sheet: only test what is on top at the swipe point
         x, y0, y1 = int(r.center().x()), int(r.top() + h * 0.75), int(r.top() + h * 0.25)
         before = fl.property("contentY")
+        if before >= (fl.property("originY") or 0) + ch - h - 5:   # already at the end, like a terminal
+            y0, y1 = y1, y0
         QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, QPoint(x, y0))
         for i in range(1, 13):
             QTest.mouseMove(view, QPoint(x, int(y0 + (y1 - y0) * i / 12)), 15)
