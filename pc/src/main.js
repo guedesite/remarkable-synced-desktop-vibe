@@ -273,7 +273,7 @@ const handlers = {
   async hello(ws, m) {
     ws.hello = true; ws.kind = m.client || 'web'; ws.clientVersion = m.ver || '';
     log('client hello', ws.kind, ws.remote, m.ver || '');
-    return { features: ['ack', 'scroll', 'git', 'places'], host: (await import('node:os')).hostname(), sessions: allSessions(), inboxUnread: I.list().filter(x => !x.read).length, ver: 1 };
+    return { features: ['ack', 'scroll', 'git', 'places', 'pchistory'], host: (await import('node:os')).hostname(), sessions: allSessions(), inboxUnread: I.list().filter(x => !x.read).length, ver: 1 };
   },
   'client.log': async (ws, m) => { log('client', ws.kind, m.level || 'info', m.text); return true; },
   'sessions.list': async () => allSessions(),
@@ -297,7 +297,7 @@ const handlers = {
   },
   'session.attach': async (ws, m) => {
     const s = anySession(m.id); if (!s) throw new Error('session terminée');
-    if (m.mode === 'raw') s.attachRaw(ws); else s.attachGrid(ws, m.cols, m.rows, m.interval, m.ack);
+    if (m.mode === 'raw') s.attachRaw(ws); else s.attachGrid(ws, m.cols, m.rows, m.interval, m.ack, m.fold);
     return s.info();
   },
   'session.ack': async (ws, m) => { const s = anySession(m.id); if (s) s.ack(ws, m.n); return true; },
@@ -330,7 +330,7 @@ const handlers = {
   'session.interrupt': async (ws, m) => { const s = anySession(m.id); if (s) s.write('\x03'); return true; },
   'session.rename': async (ws, m) => { const s = anySession(m.id); if (s) { s.userTitle = m.title || ''; s.changed(); } return true; },
   'session.text': async (ws, m) => { const s = anySession(m.id); if (!s) throw new Error('session terminée'); return s.text(m.scope, m.count); },
-  'session.scrollback': async (ws, m) => { const s = anySession(m.id); if (!s) throw new Error('session terminée'); return s.scrollback(m.before, m.count || 100); },
+  'session.scrollback': async (ws, m) => { const s = anySession(m.id); if (!s) throw new Error('session terminée'); return s.scrollback(m.before, m.count || 100, m.fold, m.gen); },
   'session.history': async (ws, m) => { const s = anySession(m.id); return s ? s.commands.slice(-50).reverse() : []; },
   'sessions.closed': async () => getState().closed || [],
 

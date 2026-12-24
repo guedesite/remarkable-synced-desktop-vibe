@@ -42,6 +42,7 @@ Rectangle {
     onViewColsChanged: geometryMoved()
     onViewRowsChanged: geometryMoved()
     onFoldedChanged: rebuild()
+    onFoldColsChanged: if (isPc) geometryMoved()
     onColorModeChanged: rebuild()
     Timer {
         id: resizeTimer
@@ -50,6 +51,7 @@ Rectangle {
     }
     Timer { id: fitCheck; interval: 3000; onTriggered: tv.fit() }
     function fit() {
+        if (isPc && attachedId && foldCols !== sentFold && app.features.indexOf("pchistory") >= 0) { attach(); return }   // the PC folds the history the same way
         if (!visible || !attachedId || isPc || !sizeKnown()) { adapting = false; if (visible && isPc && folded) rebuild(); return }
         if (cols === viewCols && rows === viewRows) { adapting = false; return }
         if (++fitTries > 4) { adapting = false; return }    // another device imposes its size
@@ -76,7 +78,8 @@ Rectangle {
         if (attachedId && attachedId !== sessionId) app.send("session.detach", { id: attachedId })
         attachedId = sessionId
         fitTries = 0
-        app.request("session.attach", { id: sessionId, cols: viewCols, rows: viewRows, interval: app.settings.interval, ack: true }, function (err) {
+        if (sentFold !== foldCols) { sentFold = foldCols; if (isPc && sb >= 0) { var f = follow; dropHistory(); follow = f } }   // folded otherwise: other numbers
+        app.request("session.attach", { id: sessionId, cols: viewCols, rows: viewRows, interval: app.settings.interval, ack: true, fold: sentFold }, function (err) {
             if (!err || !app.online) return    // a lost link attaches again by itself
             app.toast("Terminal indisponible : " + err, ""); app.openSession = ""
         })
@@ -105,7 +108,12 @@ Rectangle {
     property bool histAsked: false
     property bool histLoading: false
     property bool follow: true         // stay on the newest rows
-    readonly property bool wheelOnly: altScreen || (isPc && histAsked && histCount === 0)
+    // Terminals of the PC: recent services number their history too.
+    readonly property bool numbered: !isPc || sb >= 0
+    readonly property int foldCols: folded ? viewCols : 0
+    property int sentFold: 0
+    property int gen: 0                // changes when the history of a PC terminal is another one
+    readonly property bool wheelOnly: altScreen || (isPc && (sb >= 0 ? sb <= base : histAsked && histCount === 0))
     property var live: []              // entries of the live part: { r: runs, s: styled runs (made when first drawn) }
     property int liveAt: 0             // where the live part starts in the list
     property var foldAt: []            // for each live row, its place in the live part
@@ -132,7 +140,7 @@ Rectangle {
     }
     function dropHistory() { hist = ({}); histCount = 0; histAsked = false; pcRows = []; follow = true }
     function rebuild() {
-        if (isPc) layPc(); else for (var k in hist) hist[k].s = null
+        if (!numbered) layPc(); else for (var k in hist) hist[k].s = null
         layLive()
         resizeTicks()
         redraw()
@@ -172,7 +180,11 @@ Rectangle {
         screen.length = rows
         cursor = m.cur
         opened = true
-        if (!isPc) {
+        if (isPc && (m.sb >= 0) !== (sb >= 0) || (m.gen || 0) !== gen) {     // the history appears, goes away or is another one
+            dropHistory(); base = 0; liveAt = 0; reset = true; gen = m.gen || 0
+            if (!(m.sb >= 0)) sb = -1
+        }
+        if (!isPc || m.sb >= 0) {
             var nsb = altScreen || m.sb === undefined ? 0 : m.sb, nmin = altScreen ? 0 : (m.sbMin || 0)
             if (nsb < sb) { dropHistory(); reset = true }          // the program cleared the history
             if (follow && base !== nmin) {                         // the PC has forgotten the oldest rows
@@ -193,7 +205,7 @@ Rectangle {
             for (var c in changed) { live[c] = entry(screen[c]); rowsOf[liveAt + (+c)] = true }
             redraw(rowsOf)
         }
-        if (!altScreen && !isPc) histLater.restart()
+        if (!altScreen && numbered) histLater.restart()
     }
 
     // Rows just above the live screen are fetched once the output calms down,
@@ -201,7 +213,7 @@ Rectangle {
     Timer { id: histLater; interval: 1200; onTriggered: tv.fill(tv.sb - 80, tv.sb) }
     // Rows around what is on screen.
     function fillView() {
-        if (isPc) { if (!histAsked && !histLoading) fillPc(); return }
+        if (!numbered) { if (!histAsked && !histLoading) fillPc(); return }
         var top = base + Math.floor((list.contentY - list.originY) / ch)
         fill(top - 120, top + viewRows + 40)
     }
@@ -212,10 +224,12 @@ Rectangle {
         while (from < to && hist[from]) from++
         if (from >= to) return
         histLoading = true
-        var id = sessionId, c = cols, n = Math.min(300, to - from)
-        app.request("session.scrollback", { id: id, before: to, count: n }, function (err, d) {
+        var id = sessionId, c = cols, n = Math.min(300, to - from), q = { id: id, before: to, count: n }, g = gen, w = sentFold
+        if (isPc) { q.fold = w; q.gen = g }
+        app.request("session.scrollback", q, function (err, d) {
             tv.histLoading = false
-            if (err || !d || id !== tv.sessionId || c !== tv.cols || tv.altScreen) return
+            if (err || !d || id !== tv.sessionId || c !== tv.cols || tv.altScreen || g !== tv.gen || w !== tv.sentFold) return
+            if (tv.isPc && d.gen !== g) return     // a new screen is on its way
             var got = {}
             for (var i = 0; i < d.lines.length; i++) {
                 var at = d.start + i
@@ -339,7 +353,7 @@ Rectangle {
     // Reading the history while the size changes: the rows get another height,
     // and the PC lays the text out again. Stay at the same distance of the end.
     property real rowsFromEnd: -1
-    function keepPlace() { if (!follow && !isPc) rowsFromEnd = (list.originY + list.contentHeight - list.contentY - list.height) / ch }
+    function keepPlace() { if (!follow && numbered) rowsFromEnd = (list.originY + list.contentHeight - list.contentY - list.height) / ch }
     function backToPlace(wait) {
         if (rowsFromEnd < 0) return
         follow = false
@@ -347,7 +361,7 @@ Rectangle {
         list.contentY = Math.max(list.originY, list.originY + list.contentHeight - list.height - rowsFromEnd * ch)
         if (wait) placeDone.restart()    // the program may redraw for a moment
     }
-    Timer { id: placeDone; interval: 1000; onTriggered: { tv.rowsFromEnd = -1; tv.fillView() } }
+    Timer { id: placeDone; interval: 1000; onTriggered: { if (tv.adapting || resizeTimer.running) { restart(); return } tv.rowsFromEnd = -1; tv.fillView() } }
 
     // ------------------------------------------------------------ top bar
     Rectangle {
@@ -488,7 +502,7 @@ Rectangle {
             }
         }
 
-        FastInk { anchors.fill: parent; on: list.moving || pinch.busy }
+        FastInk { id: ink; anchors.fill: parent; on: list.moving || pinch.busy }
 
         // Where we are in the history.
         Rectangle {
@@ -558,7 +572,7 @@ Rectangle {
         Btn { id: composeSend; visible: tv.composeMode; small: true; anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: compose.verticalCenter; text: "Envoyer ⏎"; onClicked: { tv.sendText(compose.text + "\r"); compose.text = "" } }
     }
 
-    FastInk { anchors.fill: parent; on: keyPad.active }
+    FastInk { id: padInk; anchors.fill: parent; on: keyPad.active }
     KeyPad {
         id: keyPad
         visible: tv.opened && !tv.exited
@@ -606,7 +620,7 @@ Rectangle {
                 spacing: 14
                 Btn { text: "Renommer"; onClicked: { menuSheet.close(); renameSheet.openIt() } }
                 Btn { text: "Interrompre (Ctrl+C)"; onClicked: { tv.sendKey("c", { ctrl: true }); menuSheet.close() } }
-                Btn { text: "Redessiner"; onClicked: { tv.attachedId = ""; tv.attach(); menuSheet.close() } }
+                Btn { text: "Redessiner"; onClicked: { ink.fine(); padInk.fine(); tv.attachedId = ""; tv.attach(); menuSheet.close() } }
                 Btn { text: "Garder le texte dans Reçus"; onClicked: { tv.keepText(); menuSheet.close() } }
                 Btn { text: "Fermer le terminal"; onClicked: { app.send("session.kill", { id: tv.sessionId }); app.openSession = ""; menuSheet.close() } }
             }

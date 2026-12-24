@@ -125,7 +125,8 @@ try:
     ok("suite chargée en route, sans trou", n and n[0] < 480 and n == list(range(n[0], n[0] + len(n))), f"en haut : ligne {n[0] if n else '?'}, {ev('tv.histCount')} en mémoire")
     shot("2-historique")
     low = numbers(shown())[-1]
-    do("setFont(30)"); U.pump(1500)
+    line("delay 900")      # the PC answers late: the place must still be kept
+    do("setFont(30)"); U.pump(5500); line("delay 150")
     n = numbers(shown())
     ok("changer la taille garde l'endroit lu", n and abs(n[-1] - low) <= 3, f"en bas : {low} -> {n[-1] if n else '?'}")
     do("setFont(26)"); U.pump(1500)

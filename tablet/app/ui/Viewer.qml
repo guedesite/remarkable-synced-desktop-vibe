@@ -243,7 +243,7 @@ Rectangle {
             onPinchFinished: zooming.on = false
         }
     }
-    FastInk { id: zooming; anchors.fill: flick }
+    FastInk { id: zooming; anchors.fill: flick; hold: false }
 
     Column {
         id: navCol
@@ -283,5 +283,5 @@ Rectangle {
     }
 
     SendToTerminalSheet { id: toTerm; offerClipboard: false }
-    Pager { id: pager; flick: flick; controls: false }
+    Pager { id: pager; flick: flick; controls: false; pictures: v.kind === "pdf" || v.kind === "image" }
 }

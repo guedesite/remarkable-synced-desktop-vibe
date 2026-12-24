@@ -25,7 +25,7 @@
 - Les fichiers ne transitent pas pour copier ou coller : ces opérations ont lieu sur le PC. Seuls les fichiers ouverts (Reçus, aperçus) sont téléchargés, puis gardés en cache sur la tablette.
 - Le PC attend l'accusé de réception des écrans (`session.ack`) : deux au plus sont en route. Sur un réseau lent, la tablette saute directement au dernier état au lieu de rattraper un retard.
 - Terminal : l'historique et l'écran en direct forment une seule liste (`TerminalView.qml`). Chaque ligne d'historique a un numéro fixe et sa place dès le départ, puis elle est remplie quand elle arrive. Le texte suit le doigt sans attendre le PC.
-- Toutes les listes suivent le doigt (`Pager.qml`). Pendant le geste, `FastInk.qml` active le mode d'encre rapide de xochitl (`ScreenModeItem`, mode `Animation`, module `xofm.libs.epaper`) : environ 23 images par seconde au lieu de 10, mesuré sur une Paper Pro. Le rendu net revient à l'arrêt.
+- Toutes les listes suivent le doigt (`Pager.qml`). Pendant le geste, `FastInk.qml` active le mode d'encre rapide de xochitl (`ScreenModeItem`, mode `Animation`, module `xofm.libs.epaper`) : environ 23 images par seconde au lieu de 10, mesuré sur une Paper Pro. Quitter ce mode fait redessiner toute la zone (environ une demi-seconde, bien visible) : pour du texte, il reste donc actif jusqu'à ce qu'on quitte la page ou qu'on touche ⋯ → Redessiner. Les images et les PDF reviennent au rendu net à l'arrêt.
 
 ## Liaison avec le PC (`tablet/backend/link.go`)
 
@@ -45,13 +45,17 @@ run = [colonne, texte, fg, bg, flags]      '' = couleur par défaut ; flags : 1 
 
 ## Terminaux déjà ouverts sur le PC (`consolehelper`)
 
-`pc/consolehelper` est un petit programme Go. Il dialogue avec le service en JSON, une ligne par requête : `list`, `read`, `input`, `key`, `clip`, `clipseq`.
+`pc/consolehelper` est un petit programme Go. Il dialogue avec le service en JSON, une ligne par requête : `list`, `read`, `wthistory`, `input`, `key`, `clip`, `clipseq`.
 
 - **Lecture et écriture des consoles** :
   - il s'attache à chaque console avec `AttachConsole` ;
   - il lit l'écran avec `ReadConsoleOutputW` ;
   - il tape avec `WriteConsoleInputW` ;
   - cela marche sans focus et écrans éteints.
+- **Historique** (`pc/src/pchistory.js`) : une console classique donne le sien. Celui de Windows Terminal n'est pas dans la console ; `uia.go` le lit par l'accessibilité de Windows (UI Automation, `TermControl`), sans focus ni touche envoyée.
+  - L'onglet est reconnu en comparant son texte à l'écran de la console. En cas de doute (deux écrans identiques), rien n'est renvoyé.
+  - Limites : seul l'onglet affiché par chaque fenêtre est lisible (même réduite), sans couleurs ; un programme en plein écran n'a pas d'historique. L'app tire alors au-delà du bord pour envoyer « Page haut ».
+  - Les lignes sont numérotées et repliées côté PC comme sur la tablette. `gen` change quand l'historique n'est plus le même.
 - **Consoles retenues** : celles de Windows Terminal, de VS Code, et les consoles classiques visibles.
 - **État de Claude Code** : il se lit dans le titre de l'onglet (`✳` = attend une réponse ; une animation = travaille).
 - **Presse-papiers** : le service surveille le numéro de séquence du presse-papiers. Il ignore les contenus marqués par les gestionnaires de mots de passe (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`).

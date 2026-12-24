@@ -10,6 +10,7 @@
 // Protocol: one JSON request per line on stdin, one JSON reply per line on stdout.
 //   {"op":"list","exclude":[pid,...]}
 //   {"op":"read","pid":N,"history":false}
+//   {"op":"wthistory","pid":N}
 //   {"op":"input","pid":N,"text":"..."}
 //   {"op":"key","pid":N,"key":"up","mods":{"ctrl":false,"alt":false,"shift":false}}
 package main
@@ -512,6 +513,7 @@ type request struct {
 func main() {
 	pFreeConsole.Call()
 	pSetConsoleCtrlHandler.Call(0, 1) // never die from a Ctrl+C sent to an attached console
+	go docsThread()
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 1<<20), 1<<24)
 	out := json.NewEncoder(os.Stdout)
@@ -535,6 +537,8 @@ func main() {
 			data = clipRead()
 		case "read":
 			data, err = read(q.Pid, q.History)
+		case "wthistory":
+			data, err = readWtHistory(q.Pid)
 		case "input":
 			err = write(q.Pid, textRecords(q.Text))
 			data = true

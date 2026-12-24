@@ -205,6 +205,7 @@ Redémarrez le service après une modification : `Stop-ScheduledTask PaperDesk; 
 |---|---|
 | « hors ligne » sur la tablette | `paper status` sur le PC. Vérifiez que Tailscale est connecté des deux côtés. Journaux : `%LOCALAPPDATA%\PaperDesk\logs\daemon.out`. |
 | Paper Desk absent d'AppLoad | xovi n'est pas démarré : appuyez 3 fois sur power, ou lancez `ssh rmpp /home/root/xovi/start`. |
+| Un onglet Windows Terminal ne remonte pas loin | Seul l'onglet affiché dans sa fenêtre donne son historique : affichez-le sur le PC, ou mettez-le dans sa propre fenêtre. Claude Code en plein écran n'a pas d'historique. |
 | Un terminal du PC n'apparaît pas | Seuls Windows Terminal, les consoles et VS Code sont lus. Relancez `pc\install.ps1` si Go n'était pas installé la première fois. |
 | La page Git se trompe de Git | Le service préfère Git for Windows. Pour en imposer un autre, définissez la variable `PAPERDESK_GIT` (chemin de `git.exe`), puis redémarrez le service. |
 | Erreur d'affichage d'une page | `ssh rmpp "journalctl -u xochitl --since -5min \| grep qml"` |

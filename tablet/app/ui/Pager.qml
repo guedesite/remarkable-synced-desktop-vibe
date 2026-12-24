@@ -1,14 +1,14 @@
 import QtQuick 2.15
 
 // Scrolling for lists and pages: the content follows the finger all along, as
-// in the tablet's own documents (quick e-ink mode while it moves, full quality
-// once it stops). Declare it anywhere with `flick: someFlickable`.
+// in the tablet's own documents (quick e-ink mode, see FastInk.qml). Declare it anywhere with `flick: someFlickable`.
 //
 // A "page 2/9" control with ▲ ▼ sits in the bottom-right corner to go further
 // at once (the list keeps room for it at its end so it never hides the last line).
 Item {
     id: pg
     property Flickable flick: null
+    property bool pictures: false    // images: full quality again once it stops
     property bool controls: true     // false where the page has its own ▲ ▼ buttons
     parent: flick ? flick.parent : null
     x: flick ? flick.x : 0
@@ -37,7 +37,7 @@ Item {
     function home() { if (flick) flick.contentY = flick.originY }
     function end() { if (flick) flick.contentY = maxY() }
 
-    FastInk { anchors.fill: parent; on: !!pg.flick && pg.flick.moving }
+    FastInk { anchors.fill: parent; hold: !pg.pictures; on: !!pg.flick && pg.flick.moving }
 
     // Page position, and buttons for those who prefer tapping. It floats over
     // the list's last visible line; that is fine because a page jump moves

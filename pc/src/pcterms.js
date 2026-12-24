@@ -6,6 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PC_DIR, log } from './config.js';
 import { GLYPH_SUB, Flow } from './sessions.js';
+import { PcHistory } from './pchistory.js';
 
 // Same glyph replacements as Paper Desk terminals (the tablet fonts lack some).
 const subGlyphs = (t) => t.replace(/[⌀-⏿✀-➿]/g, (c) => GLYPH_SUB[c] || c);
@@ -70,6 +71,8 @@ class PcTerm {
     this.lastLines = [];
     this.commands = [];
     this.userTitle = '';
+    this.history = new PcHistory();
+    this.histAt = 0; this.histCost = 0; this.histBusy = null; this.histOld = true;
     this.update(c);
   }
 
@@ -119,28 +122,49 @@ class PcTerm {
   resize() { /* the PC window keeps its size */ }
 
   async text(scope, count) {
-    const s = await this.read(scope !== 'screen');
-    const txt = s.lines.map((r) => { let line = ''; for (const x of r) { line = line.padEnd(x[0]) + x[1]; } return line; });
+    if (scope !== 'screen') await this.readHistory();
+    const s = await this.read(false);
+    const txt = (scope !== 'screen' && this.history.known ? this.history.rows : []).concat(s.lines).map((r) => { let line = ''; for (const x of r) { line = line.padEnd(x[0]) + x[1]; } return line; });
     while (txt.length && !txt[txt.length - 1].trim()) txt.pop();
     return (count ? txt.slice(-count) : txt).join('\n');
   }
 
-  // Rows above the screen. Windows Terminal keeps them to itself: only classic consoles have some.
-  async scrollback(before, count) {
-    const s = await this.read(true);
-    const base = Math.max(0, s.lines.length - this.rows);
-    const end = Math.max(0, Math.min(before == null || before < 0 ? base : before, base));
-    const start = Math.max(0, end - count);
-    return { start, end, min: 0, cols: s.cols, lines: s.lines.slice(start, end) };
+  // Rows above the screen: from the console itself, or from Windows Terminal
+  // (text only, and only for the tab its window shows).
+  async readHistory() {
+    if (this.histBusy) return this.histBusy;
+    this.histOld = false;
+    const t = Date.now();
+    this.histBusy = (async () => {
+      let rows = null;
+      try {
+        if (this.host === 'wt') {
+          const h = await call({ op: 'wthistory', pid: this.pid });
+          if (h.found) rows = h.rows.map((x) => (x ? [[0, subGlyphs(x), '', '', 0]] : []));
+        } else if (this.host === 'console') {
+          const s = await this.read(true);
+          rows = s.lines.slice(0, Math.max(0, s.lines.length - this.rows));
+        }
+      } catch (e) { if (this.histError !== e.message) log('pcterm history', e.message); this.histError = e.message; }
+      return rows ? this.history.set(rows) : this.history.forget();
+    })();
+    try { return await this.histBusy; } finally { this.histBusy = null; this.histAt = Date.now(); this.histCost = this.histAt - t; }
+  }
+
+  async scrollback(before, count, fold, gen) {
+    if (gen === undefined || !this.history.known) await this.readHistory();   // an older tablet app reads it all once
+    if (gen !== undefined && gen !== this.history.gen) return { start: 0, end: 0, min: 0, cols: this.cols, gen: this.history.gen, lines: [] };
+    return { ...this.history.slice(before, count, fold), cols: this.cols, gen: this.history.gen };
   }
 
   wheel(n) { return this.key(n < 0 ? 'pageup' : 'pagedown', {}); }
 
   ack(ws, n) { const st = this.gridClients.get(ws); if (st && st.flow) st.flow.ack(n); }
 
-  attachGrid(ws, cols, rows, interval, ack) {
+  attachGrid(ws, cols, rows, interval, ack, fold) {
     this.detach(ws);
-    const st = { rows: [], timer: null, interval: Math.max(300, interval || 400), cursor: '', busy: false, flow: new Flow(ack) };
+    const st = { rows: [], timer: null, interval: Math.max(300, interval || 400), cursor: '', busy: false, flow: new Flow(ack), fold: fold > 0 ? Math.max(20, fold | 0) : 0, hist: fold !== undefined, sb: '' };
+    this.histOld = true;
     this.gridClients.set(ws, st);
     this.poll(ws, st, true);
   }
@@ -173,15 +197,21 @@ class PcTerm {
           if (full || st.rows[r] !== key) { st.rows[r] = key; lines.push([r, s.lines[r]]); }
         }
         const curKey = s.cur.join(',');
+        // The history follows the screen, read again at most once a second (less
+        // often if it is slow). The screen does not wait for it: the next turn tells.
+        if (lines.length) this.histOld = true;
+        if (st.hist && this.histOld && Date.now() - this.histAt > Math.max(1000, this.histCost * 10)) this.readHistory();
+        const r = st.hist ? this.history.range(st.fold) : { min: 0, end: -1 };
+        const sbKey = r.min + ',' + r.end + ',' + this.history.gen;
         if (st.raw) {
           if (full || lines.length) {
             const text = s.lines.map((r) => { let l = ''; for (const x of r) l = l.padEnd(x[0]) + x[1]; return l; }).join('\r\n');
             ws.send(JSON.stringify({ t: 'raw.init', id: this.id, d: '\x1b[2J\x1b[H' + text + `\x1b[${s.cur[1] + 1};${s.cur[0] + 1}H` }));
           }
-        } else if (full || lines.length || curKey !== st.cursor) {
-          st.cursor = curKey;
+        } else if (full || lines.length || curKey !== st.cursor || (st.hist && sbKey !== st.sb)) {
+          st.cursor = curKey; st.sb = sbKey;
           if (lines.length) this.lastOutput = Date.now();
-          ws.send(JSON.stringify({ t: 'screen', id: this.id, n: st.flow.next(), cols: s.cols, rows: s.rows, full: !!full, cur: s.cur, lines, alt: false, exited: false, sb: -1 }));
+          ws.send(JSON.stringify({ t: 'screen', id: this.id, n: st.flow.next(), cols: s.cols, rows: s.rows, full: !!full, cur: s.cur, lines, alt: false, exited: false, sb: r.end, sbMin: r.min, gen: this.history.gen }));
         }
         if (s.title && s.title !== this.title) { this.title = s.title; this.changed(); }
       }
