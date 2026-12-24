@@ -193,6 +193,22 @@ try:
     U.pump(300)
     ok("terminal large du PC : lignes repliées, texte lisible", ev("tv.folded") and ev("tv.fontPx") >= 20 and ev("tv.live.length") > 3, f"{ev('tv.fontPx')} px, {ev('tv.live.length')} lignes")
     shot("6-pc-large")
+
+    # ---- one opened on the PC, taller than the tablet, whose history the PC cannot give
+    do("app.openSession = ''", "app"); U.pump(900)
+    line("freeze")      # the service does not know this made-up terminal: keep its refusal away
+    do("app.sessions = app.sessions.concat([{ id: 'pc-2', kind: 'pc', name: 'Haut', shell: 'Windows Terminal', status: 'idle' }]); app.openSession = 'pc-2'", "app")
+    do("applyScreen(" + json.dumps({"id": "pc-2", "cols": 102, "rows": 120, "full": True, "cur": [2, 119, 1], "lines": [[i, [[0, f"ligne {i}", "", "", 0]]] for i in range(120)]}) + ")")
+    do("histAsked = true"); U.pump(400)
+    y = H // 2; bottom = ev("list.contentY")
+    worst, moves = drag(y, y + 500)
+    ok("terminal du PC : l'écran reçu suit le doigt", moves >= 10 and ev("list.contentY") < bottom - 300, f"{moves} positions, {worst * 1000:.0f} ms au pire")
+    U.pump(900)
+    ok("terminal du PC : rien envoyé au PC pour cela", ev("tv.wheelLeft") == 0 and not ev("wheelTimer.running"))
+    do("list.contentY = list.originY"); U.pump(100)
+    drag(y - 300, y + 500)
+    ok("terminal du PC : tirer au-delà du bord demande la suite", ev("tv.wheelLeft") != 0 or ev("wheelTimer.running"), ev("tv.wheelLeft"))
+    U.pump(900); shot("8-pc-haut"); line("ok")
     for w in dict.fromkeys(warn): ok("avertissement Qt", False, w[-170:])
 finally:
     if sid:

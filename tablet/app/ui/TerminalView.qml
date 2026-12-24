@@ -254,7 +254,7 @@ Rectangle {
     // becomes turns of the mouse wheel, grouped to spare the link.
     property real wheelLeft: 0
     function wheelBy(px) {
-        wheelLeft += px / ch / 3
+        wheelLeft += px / ch / (isPc ? Math.max(3, viewRows / 4) : 3)    // on the PC, one turn is a whole page
         if (!wheelTimer.running) wheelTimer.start()
     }
     Timer {
@@ -424,8 +424,15 @@ Rectangle {
                 // whole rows only, so that the top one is never cut in half
                 height: Math.max(0, Math.min(parent.height, tv.viewRows * tv.ch))
                 model: ticks
-                interactive: !tv.wheelOnly
-                boundsBehavior: Flickable.StopAtBounds
+                // What is already here always follows the finger. When the program
+                // scrolls by itself, only pulling past the edge asks the PC for more.
+                interactive: !tv.wheelOnly || contentHeight > height + 1
+                boundsBehavior: tv.wheelOnly ? Flickable.DragOverBounds : Flickable.StopAtBounds
+                property real pulled: 0
+                onVerticalOvershootChanged: {
+                    if (tv.wheelOnly && dragging && Math.abs(verticalOvershoot) > Math.abs(pulled)) tv.wheelBy(verticalOvershoot - pulled)
+                    pulled = verticalOvershoot
+                }
                 cacheBuffer: Math.max(0, height)
                 reuseItems: true
                 // Follows the finger like a document, and stops soon after it.
@@ -460,7 +467,7 @@ Rectangle {
                     y: list.contentY; width: list.width; height: list.height
                     property real y0: 0
                     onPressed: (m) => { y0 = m.y; if (!list.interactive) return; tv.fillView() }
-                    onPositionChanged: (m) => { if (tv.wheelOnly) { tv.wheelBy(y0 - m.y); y0 = m.y } }
+                    onPositionChanged: (m) => { if (!list.interactive) { tv.wheelBy(y0 - m.y); y0 = m.y } }
                     onClicked: tv.forceActiveFocus()
                     onPressAndHold: if (!tv.wheelOnly) copyView.openIt()
                 }
