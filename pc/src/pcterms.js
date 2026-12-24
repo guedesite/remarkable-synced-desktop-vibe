@@ -138,12 +138,15 @@ class PcTerm {
     this.histBusy = (async () => {
       let rows = null;
       try {
-        if (this.host === 'wt') {
-          const h = await call({ op: 'wthistory', pid: this.pid });
-          if (h.found) rows = h.rows.map((x) => (x ? [[0, subGlyphs(x), '', '', 0]] : []));
-        } else if (this.host === 'console') {
+        if (this.host === 'console') {
           const s = await this.read(true);
           rows = s.lines.slice(0, Math.max(0, s.lines.length - this.rows));
+        }
+        // Windows 11 opens "consoles" in Windows Terminal (default terminal):
+        // the program's parent does not tell, an empty history does.
+        if (this.host === 'wt' || (this.host === 'console' && !rows.length)) {
+          const h = await call({ op: 'wthistory', pid: this.pid });
+          if (h.found) rows = h.rows.map((x) => (x ? [[0, subGlyphs(x), '', '', 0]] : []));
         }
       } catch (e) { if (this.histError !== e.message) log('pcterm history', e.message); this.histError = e.message; }
       return rows ? this.history.set(rows) : this.history.forget();
