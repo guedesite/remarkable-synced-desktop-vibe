@@ -16,6 +16,7 @@ import * as G from './git.js';
 import * as W from './winutil.js';
 import * as R from './render.js';
 import { sysInfo, powerAction, keepAwake } from './sysinfo.js';
+import * as UP from './update.js';
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = require('ws');
@@ -118,6 +119,8 @@ function keySeq(key, mods, modes) {
   return '';
 }
 
+let lastUpdate = null;             // for a tablet that lost the link meanwhile
+
 // ------------------------------------------------------------ tablet app files (self-update)
 const APP_DIR = path.join(REPO_DIR, 'tablet', 'app');
 async function appManifest() {
@@ -126,7 +129,7 @@ async function appManifest() {
     for (const d of await fsp.readdir(dir, { withFileTypes: true })) {
       const r = rel ? rel + '/' + d.name : d.name;
       if (d.isDirectory()) { if (!['stub', 'node_modules'].includes(d.name)) await walk(path.join(dir, d.name), r); continue; }
-      if (r === 'resources.qrc' || r.endsWith('.md')) continue;
+      if (r === 'resources.qrc' || r.endsWith('.md') || (r.startsWith('backend/') && r !== 'backend/entry')) continue;
       const b = await fsp.readFile(path.join(dir, d.name));
       out.push({ path: r, hash: crypto.createHash('sha1').update(b).digest('hex'), mode: r === 'backend/entry' ? 0o755 : 0o644, size: b.length });
     }
@@ -273,7 +276,7 @@ const handlers = {
   async hello(ws, m) {
     ws.hello = true; ws.kind = m.client || 'web'; ws.clientVersion = m.ver || '';
     log('client hello', ws.kind, ws.remote, m.ver || '');
-    return { features: ['ack', 'scroll', 'git', 'places', 'pchistory'], host: (await import('node:os')).hostname(), sessions: allSessions(), inboxUnread: I.list().filter(x => !x.read).length, ver: 1 };
+    return { features: ['ack', 'scroll', 'git', 'places', 'pchistory', 'update'], rev: UP.runningRev(), update: lastUpdate, host: (await import('node:os')).hostname(), sessions: allSessions(), inboxUnread: I.list().filter(x => !x.read).length, ver: 1 };
   },
   'client.log': async (ws, m) => { log('client', ws.kind, m.level || 'info', m.text); return true; },
   'sessions.list': async () => allSessions(),
@@ -446,6 +449,17 @@ const handlers = {
     return S.createSession({ cwd: m.cwd, cmd, title: 'git · ' + (m.label || a), cols: m.cols, rows: m.rows }).info();
   },
   'sys.info': async () => sysInfo(),
+  'update.check': async () => UP.check(),
+  // Long: the answer comes at once, the rest as 'update' messages.
+  'update.start': async () => {
+    const say = (state, text) => { lastUpdate = { state, text }; broadcast({ t: 'update', ...lastUpdate }); };
+    UP.apply((t) => say('run', t)).then((r) => {
+      if (!r.restart) return say('done', r.notes.join('. '));
+      say('restart', 'Redémarrage du service…');
+      setTimeout(() => process.exit(0), 1500);       // run-hidden.vbs starts it again
+    }, (e) => say('error', e.message));
+    return true;
+  },
   'sys.power': async (ws, m) => powerAction(m.action),
   'config.get': async () => { const c = { ...getConfig() }; delete c.token; return c; },
   'config.set': async (ws, m) => { const allowed = ['presets', 'favorites', 'projectRoots', 'frameInterval', 'shell']; const patch = {}; for (const k of allowed) if (k in m) patch[k] = m[k]; saveConfigPatch(patch); return true; },

@@ -60,6 +60,10 @@ run = [colonne, texte, fg, bg, flags]      '' = couleur par défaut ; flags : 1 
 - **État de Claude Code** : il se lit dans le titre de l'onglet (`✳` = attend une réponse ; une animation = travaille).
 - **Presse-papiers** : le service surveille le numéro de séquence du presse-papiers. Il ignore les contenus marqués par les gestionnaires de mots de passe (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`).
 
+## Mise à jour depuis la tablette (`pc/src/update.js`)
+
+`update.start` récupère la branche en cours (avance rapide seulement, refus si des fichiers sont modifiés), recompile l'assistant console et le relais si leurs sources ont changé, puis démarre la nouvelle version sur un autre port avec des données jetables. Si elle répond, le service s'arrête et `run-hidden.vbs` le relance ; sinon tout est remis en place. La tablette suit les messages `update` ; après une coupure, `hello` lui redonne `rev` et `update`. Elle se met ensuite à jour elle-même (`/update`).
+
 ## Pièges connus
 
 ### Interface QML (xochitl)

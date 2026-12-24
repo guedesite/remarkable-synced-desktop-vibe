@@ -67,6 +67,18 @@ Item {
                 }
             }
 
+            // ------------------------------------------------------ update
+            Text { visible: updCol.visible; text: "Mise à jour de Paper Desk"; font.pixelSize: 32; font.bold: true }
+            Column {
+                id: updCol
+                visible: app.updating || app.upd.state !== "" || app.features.indexOf("update") >= 0
+                width: parent.width; spacing: 16
+                Loading { width: parent.width; active: app.updating; label: app.upd.text; error: app.upd.state === "error" ? app.upd.text : ""; onRetry: updSheet.openIt() }
+                Text { visible: !app.updating && app.upd.state !== "error"; width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 25
+                    text: app.upd.state === "done" ? app.upd.text : "Version du PC : " + (app.pcRev || "?") }
+                Btn { visible: !app.updating && app.upd.state !== "error"; primary: true; text: "Tout mettre à jour"; onClicked: updSheet.openIt() }
+            }
+
             Text { visible: !!page.info; text: "Disques"; font.pixelSize: 32; font.bold: true }
             Repeater {
                 model: page.info ? page.info.drives.filter(function (d) { return d.used || d.free }) : []
@@ -111,7 +123,7 @@ Item {
             Flow {
                 width: parent.width; spacing: 12
                 Btn { text: "Tester la connexion"; onClicked: { app.reconnectNow(); app.toast(app.online ? "Connecté" + (app.latency >= 0 ? " : " + app.latency + " ms" : "") : app.linkText(), "") } }
-                Btn { text: "Mettre à jour l'app"; onClicked: app.http("POST", "/update", {}, function (e, d) {
+                Btn { text: "Mettre à jour la tablette seule"; onClicked: app.http("POST", "/update", {}, function (e, d) {
                     if (e) app.toast("Échec : " + e, "")
                     else if (d.changed.length) app.toast(d.changed.length + " fichier(s) mis à jour. Touchez pour recharger.", "reload")
                     else app.toast("Déjà à jour", "")
@@ -152,4 +164,40 @@ Item {
     }
 
     Pager { id: pager; flick: pcFlick }
+
+    Sheet {
+        id: updSheet
+        title: "Mettre à jour le PC et la tablette"
+        property var found: null
+        property string error: ""
+        readonly property int mine: app.sessions.filter(function (s) { return s.kind !== "pc" && s.status !== "exited" }).length
+        readonly property bool blocked: !!found && found.changes.length > 0
+        function openIt() {
+            found = null; error = ""
+            open()
+            app.request("update.check", {}, function (e, d) { if (e) updSheet.error = e; else updSheet.found = d })
+        }
+        Column {
+            width: parent.width; spacing: 20
+            Loading { width: parent.width; active: !updSheet.found && updSheet.error === ""; error: updSheet.error; label: "Recherche d'une nouvelle version…"; onRetry: updSheet.openIt() }
+            Text {
+                visible: !!updSheet.found
+                width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 26
+                text: !updSheet.found ? "" : updSheet.blocked ? "Des fichiers de Paper Desk sont modifiés sur le PC. La mise à jour les laisserait de côté, elle est donc bloquée :\n" + updSheet.found.changes.slice(0, 6).join("\n")
+                    : updSheet.found.news.length ? "Nouveautés :\n· " + updSheet.found.news.slice(0, 8).join("\n· ")
+                    : updSheet.found.restart ? "La nouvelle version est déjà sur le PC, il reste à redémarrer le service." : "Le PC a déjà la dernière version. La tablette sera vérifiée."
+            }
+            Text {
+                visible: !!updSheet.found && !updSheet.blocked && (updSheet.found.news.length > 0 || updSheet.found.restart)
+                width: parent.width; wrapMode: Text.Wrap; font.pixelSize: 26; font.bold: updSheet.mine > 0
+                text: (updSheet.mine > 0 ? updSheet.mine + " terminal(aux) ouvert(s) depuis la tablette seront fermés, avec ce qui tourne dedans." : "Aucun terminal ouvert depuis la tablette ne sera fermé.")
+                      + " Ceux ouverts sur le PC continuent. La nouvelle version est essayée avant de remplacer l'ancienne."
+            }
+            Row {
+                spacing: 14
+                Btn { visible: !!updSheet.found && !updSheet.blocked; primary: true; text: "Mettre à jour"; onClicked: { updSheet.close(); app.updateAll() } }
+                Btn { text: "Annuler"; onClicked: updSheet.close() }
+            }
+        }
+    }
 }

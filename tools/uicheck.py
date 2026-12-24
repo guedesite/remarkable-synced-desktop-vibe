@@ -80,6 +80,8 @@ STATES = [
     ("choisir-dossier-echec", [("app", "app.pickFolder('', 'Ouvrir ici', null)"), ("FolderPicker", "loading = false; error = 'délai dépassé'")]),
     ("presse-papiers", [("app", "app.go('clip')")]),
     ("pc", [("app", "app.go('pc')")]),
+    ("pc-maj", [("app", "app.go('pc')"), ("PcPage", "updSheet.openIt(); updSheet.found = { news: ['Terminal fluide', 'Page Git'], changes: [], restart: true }")]),
+    ("pc-maj-en-cours", [("app", "app.go('pc'); app.upd = { state: 'run', text: 'Compilation de l’assistant console…' }")]),
     ("terminal-pc", [("app", "var s = app.sessions.filter(function (x) { return x.kind === 'pc' })[0]; if (s) app.openTerminal(s.id)")]),
     ("terminal-pc-options", [("app", "var s = app.sessions.filter(function (x) { return x.kind === 'pc' })[0]; if (s) app.openTerminal(s.id)"), ("TerminalView", "menuSheet.open()")]),
 ]

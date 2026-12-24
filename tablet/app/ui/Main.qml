@@ -125,7 +125,7 @@ Rectangle {
     // Requests that only read can wait for the link, and are asked again when
     // it was lost before the answer. The others fail at once: sending a
     // command twice, or minutes later, would be worse than an error.
-    readonly property var readOnly: /^(fs\.(list|places|explorer|read|info|search)|projects\.list|launchers|conversations|git\.(status|file|history|commit|branches|info|diff)|inbox\.(list|read)|clip\.get|sys\.info|sessions\.(list|closed)|session\.(text|scrollback)|windows\.list|foreign\.(list|read))$/
+    readonly property var readOnly: /^(fs\.(list|places|explorer|read|info|search)|projects\.list|launchers|conversations|git\.(status|file|history|commit|branches|info|diff)|inbox\.(list|read)|clip\.get|sys\.info|update\.check|sessions\.(list|closed)|session\.(text|scrollback)|windows\.list|foreign\.(list|read))$/
     property int rid: 0
     property var pending: ({})         // rid -> { t, msg, key, cbs, at }
     property var waiting: []           // same, not sent yet
@@ -245,6 +245,7 @@ Rectangle {
             unread = d.inboxUnread
             linkError = ""
             helloDone = true
+            updateAfterHello(d)
             var w = waiting
             waiting = []
             w.forEach(post)
@@ -275,6 +276,40 @@ Rectangle {
         if (token === "") return "Démarrage…"
         if (linkUp) return "PC joint, ouverture de la session…"
         return "Connexion au PC…" + (downFor >= 2 ? "  " + downFor + " s" : "") + (attempt > 1 ? "  · essai " + attempt : "")
+    }
+
+    // ----------------------------------------------------------- update of the PC, then of the tablet
+    property var upd: ({ state: "", text: "" })     // state: "", run, restart, tablet, done, error
+    property string pcRev: ""
+    readonly property bool updating: upd.state === "run" || upd.state === "restart" || upd.state === "tablet"
+    function updateAll() {
+        upd = { state: "run", text: "Demande envoyée au PC…" }
+        request("update.start", {}, function (e) { if (e && e !== "connexion perdue") upd = { state: "error", text: e } })
+    }
+    function onUpdate(m) {
+        if (m.state === "done") updateTablet(m.text)
+        else upd = { state: m.state, text: m.text }
+    }
+    // The link falls when the service restarts, or by itself: the PC says where it is.
+    function updateAfterHello(d) {
+        var old = pcRev
+        pcRev = d.rev || ""
+        if (upd.state === "restart" || (upd.state === "run" && old !== pcRev)) updateTablet("")
+        else if (upd.state === "run") {
+            if (d.update) onUpdate(d.update)
+            else upd = { state: "error", text: "le service a redémarré sans finir la mise à jour" }
+        }
+    }
+    function updateTablet(note) {
+        upd = { state: "tablet", text: "Mise à jour de la tablette…" }
+        http("POST", "/update", {}, function (e, d) {
+            if (e) { upd = { state: "error", text: "tablette : " + e }; return }
+            var n = d.changed.length
+            upd = { state: "done", text: "PC et tablette à jour (version " + pcRev + ")." + (note ? " " + note + "." : "") }
+            if (d.changed.indexOf("backend/entry") >= 0) toast("Mise à jour finie. Quittez puis rouvrez Paper Desk.", "")
+            else if (n) { toast("Mise à jour finie : l'interface se recharge.", ""); reloadTimer.start() }
+            else toast("PC et tablette à jour", "")
+        })
     }
 
     function probe() {
@@ -322,6 +357,7 @@ Rectangle {
         case "link": onLink(m); break
         case "download": onDownload(m); break
         case "git": gitProgress(m); break
+        case "update": onUpdate(m); break
         case "screen":
             screenMessage(m)
             // Tell the PC once this screen is dealt with: it then sends the

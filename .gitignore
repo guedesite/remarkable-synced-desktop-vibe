@@ -7,6 +7,9 @@ __pycache__/
 # Built binaries (rebuilt by pc/install.ps1 and tools/install-tablet.sh)
 pc/bin/consolehelper.exe
 pc/bin/*.new.exe
+pc/bin/*.exe.*
+pc/bin/*.old.exe
+tablet/app/backend/entry.*
 tablet/app/backend/entry
 tablet/app/backend/*.exe
 tablet/tripletap/watch
